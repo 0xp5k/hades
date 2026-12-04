@@ -6,15 +6,14 @@ Hades runs an agent (Claude Code, Codex, any command) round after round against 
 
 ## Why
 
-A loop that keeps an agent hunting for bugs is easy to build, and everyone has one. What it produces is the problem: far more claims than anyone can check, and the checking lands on maintainers.
+A loop that keeps an agent working is easy to build, and everyone has one. What it produces is the problem: far more claims than anyone can check.
 
-- **curl** closed its bug bounty in January 2026 after the share of submissions that were real vulnerabilities fell below 5 percent.
-- **GitHub's pilot** on six projects started from 9,791 raw findings. After triage and a researcher checking each by hand, 99 reports went out, each with a proof of concept and a suggested fix, and 55 were fixed within weeks ([GitHub](https://github.blog/open-source/maintainers/maintainers-dont-need-more-ai-bug-reports-they-need-fixes/)).
-- **Anthropic's reference harness** found that an adversarial reviewer roughly halved the findings that could not be exploited, and that requiring a working proof of concept brought them near zero ([Anthropic](https://claude.com/blog/using-llms-to-secure-source-code)).
+- **DeepMind's Aletheia** ran on 700 open problems and flagged 212 answers as possibly correct. A team of mathematicians graded 200 of them over about three weeks: 137 were fundamentally flawed, and 13 were meaningfully correct ([2602.10177](https://arxiv.org/abs/2602.10177)).
+- **DeepMind's AlphaProof Nexus** used the same kind of simple loop with a proof checker behind it. A result that reached a person had already been verified, so the person only had to confirm that the statement was the right one. The paper's conclusion: "Formal verification can serve as a filter for determining which proofs merit human review" ([2605.22763](https://arxiv.org/abs/2605.22763)).
 
-The loop is the same everywhere. What separates a finding someone acts on from one they close is whether a program replayed it, and how far it was shown to go.
+The loop was the same in both. The verifier is what turned weeks of grading into a short list to sign off.
 
-Hades is that pairing: a simple loop, and checks on top of it. The check is the backboard. The model takes the shot, and the check sends back an answer it did not write itself, which goes into the next round's brief. Nothing is trained: the model stays as it is, and the place it works gets better. The round decides where to look and how. Hades only keeps the record and decides what counts.
+Hades is that pairing for any question you can write a test for: a simple loop, and checks on top of it. The check is the backboard. The model takes the shot, and the check sends back an answer it did not write itself, which goes into the next round's brief. It has the shape of a reinforcement-learning loop, but nothing is trained: the model stays as it is, and the place it works gets better. The round decides where to look and how. Hades only keeps the record and decides what counts.
 
 ## Run locally
 
