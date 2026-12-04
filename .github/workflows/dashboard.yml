@@ -16,4 +16,6 @@ jobs:
           python-version: "3.12"
       - run: python tests/check_dashboard.py
       - run: python tests/check_research.py
-        if: ${{ !cancelled() }}  # report both files in one run
+        if: ${{ !cancelled() }}  # report every file in one run
+      - run: python tests/check_kit.py  # without HADES_KIT_IMAGE it starts no container
+        if: ${{ !cancelled() }}

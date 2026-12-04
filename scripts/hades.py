@@ -11,7 +11,7 @@ Options for the first form:
                    launchers.example.json for each of Claude Code, Codex and OhMyPi that is installed here.
                    Without it you are asked once, if a terminal is attached.
 
-On the page, say what to research and press Start.
+On the page, copy the note for your assistant, tell it what to attack, and press Start.
 """
 import json
 import os
@@ -40,7 +40,7 @@ HARNESSES = {"claude": "Claude Code", "codex": "Codex CLI", "omp": "OhMyPi"}
 def check():
     """Start a throwaway server on a spare port with an empty data folder, and exercise every part through it."""
     tmp = Path(tempfile.mkdtemp(prefix="hades-check-"))
-    server.PROJECTS = tmp / "projects"
+    server.PROJECTS, server.WORK = tmp / "projects", tmp / "work"
     server.LAUNCH_FILE = tmp / "launchers.json"
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
     server.PORT = httpd.server_address[1]
@@ -88,7 +88,7 @@ def check():
         stand_in = [sys.executable, "-c", "import sys; sys.stdin.read(); print('Handoff: Stand-in round.\\nResults: The header length is trusted\\n"
                     "Ruled out: The checksum is not the cause\\nDecision needed: May I fuzz the live service?\\nNext: Read the parser')"]
         done = subprocess.run([sys.executable, str(server.ROOT / "scripts" / "loop.py"), PROJECT, "--agent", "self-check", "--max-iterations", "1", "--pause", "0", "--"] + stand_in,
-                              env={**os.environ, "PROJECT_VIEW_URL": url}, cwd=tmp, capture_output=True, text=True, timeout=60)
+                              env={**os.environ, "PROJECT_VIEW_URL": url, "HADES_WORK": str(server.WORK)}, cwd=tmp, capture_output=True, text=True, timeout=60)
         need(done.returncode == 0, f"loop.py exited with {done.returncode}: {(done.stdout + done.stderr)[-300:]}")
         events = http(f"/api/events?project={PROJECT}")["events"]
         need(any(e["type"] == "note" and e.get("body", "").startswith("Handoff: Stand-in round") for e in events), "the round's handoff was not saved as its note")
@@ -110,54 +110,52 @@ def check():
         first = http("/api/events", {"project": PROJECT, "type": "research", "agent": "self-check", "status": "open", "text": "A boundary may be wrong", "next": "Compare the guarded paths"})
         http("/api/events", {"project": PROJECT, "type": "research", "id": first["id"], "agent": "self-check", "status": "supported", "text": "A boundary may be wrong"})
         node = next(n for n in http(f"/api/research?project={PROJECT}") if n["id"] == first["id"])
-        need(node["status"] == "supported" and [h["status"] for h in node["history"]] == ["open", "supported"], "a frame that became a claim lost its history")
-        need(node["bucket"] in ("waiting", "unchecked") and node["next"] == "Compare the guarded paths", f"the claim is not where the record should put it: {node['bucket']}")
+        need(node["status"] == "supported" and [h["status"] for h in node["history"]] == ["open", "supported"], "a lead that became a claim lost its history")
+        need(node["bucket"] in ("checking", "not_checked") and node["next"] == "Compare the guarded paths", f"the claim is not where the record should put it: {node['bucket']}")
         need("A boundary may be wrong" in http(f"/api/brief?project={PROJECT}&agent=self-check"), "the brief omitted the claim")
-        return "a frame becomes a claim, keeps its history and reaches the brief"
+        return "a lead becomes a claim, keeps its history and reaches the brief"
 
     def gating():
-        home = server.PROJECTS / "self-check-gated"
+        home = server.PROJECTS / "self-check-checks"
         home.mkdir(parents=True)
         (home / "replay.py").write_text("import sys\nfrom pathlib import Path\nfound = Path(sys.argv[1]).read_text()\n"
                                         "print('read', sys.argv[1])\nsys.exit(0 if 'overflow' in found else 1)\n")
         (home / "scope.md").write_text("Only faults reachable from a file the user opens.\n")
         (home / "project.json").write_text(json.dumps({"goal": "Crash the parser", "artifact": "the path of a file holding the crashing input",
-            "lock": ["scope.md", "replay.py"], "gates": [{"name": "reproduces", "command": [sys.executable, "{project}/replay.py"]},
+            "lock": ["scope.md", "replay.py"], "checks": [{"name": "reproduces", "command": [sys.executable, "{project}/replay.py"]},
                                                          {"name": "not known", "refute": "Look for an earlier report of this fault. Cite it if you find one."},
-                                                         {"name": "replays twice", "command": [sys.executable, "{project}/replay.py"], "required": False},
-                                                         {"name": "matters", "rate": "How much would a maintainer care?"}]}))
-        text = http("/api/brief?project=self-check-gated&agent=self-check")
-        need("PASSES THE GATES, in this order: reproduces, not known." in text and "- matters: a separate round that says how much" in text and "[check: <artifact>]" in text, "the brief does not explain the gates")
+                                                         {"name": "replays twice", "command": [sys.executable, "{project}/replay.py"], "required": False}]}))
+        text = http("/api/brief?project=self-check-checks&agent=self-check")
+        need("PASSES THE CHECKS, in this order: reproduces, not known." in text and "- replays twice: (an extra check" in text and "[check: <artifact>]" in text, "the brief does not explain the checks")
         # one stand-in for both kinds of round: a research round claims three results and a lead; a refuter round kills one claim
-        (tmp / "standin.py").write_text("import sys\nbrief = sys.stdin.read()\nif 'Rating: <' in brief:\n    print('Rating: 4 - a remote fault in a default build')\n    sys.exit(0)\nif 'Verdict:' in brief:\n"
+        (tmp / "standin.py").write_text("import sys\nbrief = sys.stdin.read()\nif 'Verdict:' in brief:\n"
             "    print('Verdict: refuted - reported upstream as issue 12' if 'footer' in brief else 'Verdict: stands - searched the tracker and the changelog')\n"
             "    sys.exit(0)\nfor name, body in (('good.txt', 'overflow'), ('also.txt', 'overflow'), ('bad.txt', 'nothing')):\n    open(name, 'w').write(body)\n"
             "print('Handoff: Three candidates.\\nResults:\\n- The length field overflows [check: good.txt]\\n- The footer overflows [check: also.txt]\\n"
             "- The trailer overflows [check: bad.txt]\\n- The header is odd\\nLeads:\\n- The tokenizer on nested brackets: time a deep input [score: 5]\\nNext: x')\n")
-        done = subprocess.run([sys.executable, str(server.ROOT / "scripts" / "loop.py"), "self-check-gated", "--agent", "self-check", "--max-iterations", "1", "--pause", "0",
+        done = subprocess.run([sys.executable, str(server.ROOT / "scripts" / "loop.py"), "self-check-checks", "--agent", "self-check", "--max-iterations", "1", "--pause", "0",
                                "--", sys.executable, str(tmp / "standin.py")],
-                              env={**os.environ, "PROJECT_VIEW_URL": url}, cwd=tmp, capture_output=True, text=True, timeout=90)
+                              env={**os.environ, "PROJECT_VIEW_URL": url, "HADES_WORK": str(server.WORK)}, cwd=tmp, capture_output=True, text=True, timeout=90)
         need(done.returncode == 0, f"loop.py exited with {done.returncode}: {(done.stdout + done.stderr)[-300:]}")
-        now = {n["text"]: n for n in http("/api/research?project=self-check-gated")}
+        now = {n["text"]: n for n in http("/api/research?project=self-check-checks")}
         stand = {text: (n["state"], n["at"], n["standing"]) for text, n in now.items() if n["status"] != "open"}
-        need(stand == {"The length field overflows": ("established", None, 4), "The footer overflows": ("failed", "not known", 1),
-                       "The trailer overflows": ("failed", "reproduces", 0), "The header is odd": ("unchecked", "reproduces", 0)}, f"unexpected standing: {stand}")
-        need(now["The length field overflows"]["rating"] == 4, "the rater's word did not reach the established claim")
-        text = http("/api/brief?project=self-check-gated&agent=self-check")
-        frame, later = text.partition("A PLACE TO START")[2], text.partition("ALSO QUEUED")[2].partition("RULED OUT")[0]
-        need("ESTABLISHED" in text and "issue 12" in text and "tokenizer" in frame.partition("ALSO QUEUED")[0], "the next brief does not lead with the fresh lead ahead of a claim a refuter stopped")
-        need("tokenizer" not in later and all(x in text.partition("STOPPED AT A GATE")[2].partition("ALSO QUEUED")[0] for x in ("footer", "trailer")), "the brief does not separate what is queued from what a gate stopped")
-        # An extra check: not required, run only on what is established, and its verdict sits beside the required ones.
-        extra = (now["The length field overflows"]["gates"].get("replays twice") or {}).get("verdict")
-        need(extra == "passed" and "replays twice" not in now["The footer overflows"]["gates"], f"the extra check did not run on the established claim alone: {extra}")
+        need(stand == {"The length field overflows": ("confirmed", None, 3), "The footer overflows": ("failed", "not known", 1),
+                       "The trailer overflows": ("failed", "reproduces", 0), "The header is odd": ("not_checked", "reproduces", 0)}, f"unexpected standing: {stand}")
+        text = http("/api/brief?project=self-check-checks&agent=self-check")
+        start, later = text.partition("A PLACE TO START")[2], text.partition("ALSO QUEUED")[2].partition("RULED OUT")[0]
+        need("CONFIRMED" in text and "issue 12" in text and "tokenizer" in start.partition("ALSO QUEUED")[0], "the next brief does not lead with the fresh lead ahead of a claim a refuter said no to")
+        need("tokenizer" not in later and all(x in text.partition("DID NOT PASS A CHECK")[2].partition("ALSO QUEUED")[0] for x in ("footer", "trailer")), "the brief does not separate what is queued from what did not pass a check")
+        # An extra check: not required, run only on what is confirmed, and its verdict sits beside the required ones.
+        extra = (now["The length field overflows"]["checks"].get("replays twice") or {}).get("verdict")
+        need(extra == "passed" and "replays twice" not in now["The footer overflows"]["checks"], f"the extra check did not run on the confirmed claim alone: {extra}")
         (home / "scope.md").write_text("Only faults reachable over the network.\n")  # the person changes the question
-        state = {n["text"]: n["state"] for n in http("/api/research?project=self-check-gated")}
-        need(state["The length field overflows"] == "waiting", "a verdict outlived a change to the locked question")
-        return "gates in order, a refuter round, an extra check, a rating, the queue, and a stale verdict"
+        state = {n["text"]: n["state"] for n in http("/api/research?project=self-check-checks")}
+        need(state["The length field overflows"] == "checking", "a verdict outlived a change to the locked question")
+        return "checks in order, a refuter round, an extra check, the queue, and a stale verdict"
 
     steps = [("The page loads", page), ("A project is created", project), ("A report is accepted and a malformed one refused", report),
              ("The brief is written", brief), ("The loop runs a round", loop), ("The round's handoff becomes the record", memory),
-             ("A frame becomes a claim", research), ("The gates decide what is established", gating)]
+             ("A lead becomes a claim", research), ("The checks decide what is confirmed", gating)]
     print(f"Checking this install (Python {sys.version.split()[0]}) ...")
     failed = 0
     for label, step in steps:
@@ -171,7 +169,7 @@ def check():
     shutil.rmtree(tmp, ignore_errors=True)
     found = [label for command, label in HARNESSES.items() if shutil.which(command)]
     print("  note  Agent programs found here: " + (", ".join(found) if found else "none. Install one (for example Claude Code) to run real agents"))
-    print(f"{len(steps) - failed} of {len(steps)} checks passed." + ("" if not failed else "  Hades is not healthy on this machine; the lines marked FAIL say where."))
+    print(f"{len(steps) - failed} of {len(steps)} steps passed." + ("" if not failed else "  Hades is not healthy on this machine; the lines marked FAIL say where."))
     return not failed
 
 
@@ -195,7 +193,7 @@ def offer_launch(yes):
     if not yes:
         if not sys.stdin.isatty():
             return
-        print(f"The Start button on the page runs an agent on this machine, in agent-work/, with your own account. Found here: {names}.\n"
+        print(f"The Start button on the page runs an agent on this machine, in {server.WORK}, with your own account. Found here: {names}.\n"
               "It may run shell commands and edit files there without asking. You can change this later in launchers.json.")
         try:
             yes = input("Allow the Start button? [y/N] ").strip().lower() in ("y", "yes")
@@ -224,7 +222,7 @@ def main(argv):
     if not server.project_ids():
         server.starter()
     offer_launch("--allow-launch" in argv)
-    print(f"Open your project dashboard at {here}/\nCtrl-C stops it.\n")
+    print(f"Open the page at {here}/\nCtrl-C stops it.\n")
     if "--no-open" not in argv:
         threading.Timer(1, lambda: webbrowser.open(f"{here}/")).start()
     try:

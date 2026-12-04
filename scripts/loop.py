@@ -5,14 +5,15 @@
   python3 scripts/loop.py my-project --agent other-1  -- my-harness --prompt-file {brief_file}
 
 Each round starts the harness fresh, with the project's current brief as its prompt:
-  1. Stop if a limit is reached or a file named STOP exists here. Wait while the person has the project paused.
+  1. Stop if a limit is reached, a file named STOP exists here, or its last round found nothing new, left no leads
+     and nothing is queued. Wait while the person has the project paused.
   2. Fetch the brief from the server (instructions plus where things stand right now).
   3. Run your command. The brief is sent on its standard input. In the arguments, {brief_file} is
      replaced with the path of a file holding it, and {brief} with the text itself.
   4. Save the round's closing handoff as its note: the record is made from it.
-  5. Run every gate that is due on what the round claimed, and record each verdict. A gate is a command (exit code 0
-     passes), a refuter (a harness started fresh, shown only the claim and asked to kill it) or a rater. Gates run
-     here, after the round's harness has ended: the agent does not report its own verdict.
+  5. Run every check that is due on what the round claimed, and record each verdict. A check is a command (exit code 0
+     passes, 2 says it could not run, any other says no) or a refuter (a harness started fresh, shown only the claim and asked to kill it). Checks run here, after
+     the round's harness has ended: the agent does not report its own verdict.
   6. Report how the round ended, then go again.
 
 A direct "claude -p" command is shown as it works: its text, tool calls and tool results as they happen. Nothing is
@@ -21,7 +22,9 @@ sent to a round after its brief.
 Everything after "--" is your harness command, exactly as you would type it. The harness needs to be
 allowed to do the project's work without asking; how you grant that is specific to the harness.
 
-Environment: PROJECT_VIEW_URL (default http://127.0.0.1:8765).
+Environment: PROJECT_VIEW_URL (default http://127.0.0.1:8765), and HADES_WORK (default ~/.hades/work): the folder
+whose .hades/key the server made. A verdict is sent with that key; it is read only when a verdict is sent, and given
+neither to the harness nor to a check.
 """
 import argparse
 import codecs
@@ -47,6 +50,15 @@ import uuid
 from pathlib import Path
 
 URL = os.environ.get("PROJECT_VIEW_URL", "http://127.0.0.1:8765").rstrip("/")
+WORK = Path(os.environ.get("HADES_WORK") or Path.home() / ".hades" / "work").expanduser()
+
+
+def secret():
+    """The key the server takes a verdict with, or "" when there is none yet (the verdict is then refused, and stays due)."""
+    try:
+        return (WORK / ".hades" / "key").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 def call(path, body=None):
@@ -156,6 +168,7 @@ LEFTOVER_WAIT = 5  # seconds the output may stay open after the harness itself h
 
 
 GRACE = 3  # seconds a process gets to finish its files after SIGTERM, before SIGKILL
+ROUNDS = []  # one entry per round this loop has started
 KEPT = []  # with --keep-background, the families of earlier rounds; they end when the loop does
 
 
@@ -413,10 +426,10 @@ def run_harness(args, brief, timeout, env=None, keep=False, cwd=None):
 
 
 STREAM = ["--output-format", "stream-json", "--include-partial-messages", "--verbose"]
-HANDOFF = """When you finish, end your final response with this block. It is saved as your only memory of this round and recorded on the dashboard for you, so you do not need to report anything else.
+HANDOFF = """When you finish, end your final response with this block. It is saved as your only memory of this round and recorded on the page for you, so you do not need to report anything else.
 Handoff: <what you did and what you observed, in a few sentences>
-Results: <one line per result you are claiming, the strongest first and at most 8, or "none". If gates are listed above, end each with [check: <artifact>]>
-Ruled out: <one line per approach this round showed does not work, with the reason, or "none". Something that turned out to be already known goes here too, with the reference>
+Results: <one line per result you are claiming, the strongest first and at most 8, or "none">
+Ruled out: <one line per approach this round tested and saw fail, with what you ran or read that showed it, or "none". Not finding a way is not ruling it out: an approach that only looks impossible goes on Leads, with what you would try next. Something that turned out to be already known goes here too, with the reference>
 Assumed: <anything only the person could have decided: the cautious choice you made instead, and why, or "none">
 Leads: <one line per new place worth looking, most promising first, each with its quickest test and a score: [score: 4] direct evidence, [score: 3] plausible, [score: 1] a long shot; or "none">
 Next: <the single most useful next step>"""
@@ -575,7 +588,6 @@ def run_stream(args, brief, timeout, env, keep=False):
 
 
 COLOUR = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")  # some agents colour their labels; the labels are read as plain text
-RATING = re.compile(r"^\s*(?:[-*]\s+)?\**\s*rating\s*\**\s*:\s*\**\s*([1-5])\b", re.I | re.M)
 VERDICT = re.compile(r"^\s*(?:[-*]\s+)?\**\s*verdict\s*\**\s*:\s*\**\s*(refuted|known|stands)\b(?!\s*\**\s*[-:]?\s*<)", re.I | re.M)
 
 
@@ -588,70 +600,103 @@ def over(query):
         return None
 
 
-def run_gates(a, query, command):
-    """Run the project's gates on what the round claimed. The server names, for each claim with an artifact, the next gate
-    it has not passed; passing one makes the next due, so ask again until nothing is. A command gate passes on exit code
-    0. A refuter gate passes when a fresh round, shown only the claim, ends with "Verdict: stands"; "refuted" fails it,
-    and "known" fails it for good (what is already known cannot be repaired). An extra check is a gate the project
-    marked as not required: it is run the same way, on a claim the required gates have already established. A gate that cannot start, runs out of time
+def run_checks(a, query, command):
+    """Run the project's checks on what the round claimed. The server names, for each claim with an artifact, the next check
+    it has not passed; passing one makes the next due, so ask again until nothing is. A command check passes on exit code
+    0, could not run on 2 (it is run again, as an error is), and says no on any other. A refuter passes when a fresh round, shown only the claim, ends with "Verdict: stands"; "refuted" fails it,
+    and "known" fails it for good (what is already known cannot be repaired). An extra check is a check the project
+    marked as not required: it is run the same way, on a claim the required checks have already confirmed. A check that cannot start, runs out of time
     or (a refuter) gives no verdict is an error. Each verdict goes on the claim's thread."""
     done, silent = set(), 0
-    for _ in range(10):  # at most this many gates deep
+    for _ in range(10):  # at most this many checks deep
         try:
-            pending = json.loads(call("/api/gates?" + query)).get("pending") or []
+            pending = json.loads(call("/api/checks?" + query)).get("pending") or []
         except (OSError, ValueError, AttributeError):
             return
-        pending = [x for x in pending if isinstance(x, dict) and (x.get("id"), x.get("gate")) not in done]
+        pending = [x for x in pending if isinstance(x, dict) and (x.get("id"), x.get("check")) not in done]
         if not pending:
             return
         for item in pending:
-            done.add((item.get("id"), item.get("gate")))
+            done.add((item.get("id"), item.get("check")))
             if not isinstance(item.get("command"), list):
                 # Every claim is settled before the next research round, so that round's brief carries the verdicts. A harness
                 # that twice gives no verdict is not one that can refute (a plain script, say): leave the rest due.
                 if silent >= 2 or over(query):
                     continue
-            artifact, limit, rating = str(item.get("artifact") or ""), float(item.get("timeout_min") or 10) * 60, None
-            # A gate runs in the folder the claim's round worked in, where its artifact was left, whichever loop runs it.
+            artifact, limit = str(item.get("artifact") or ""), float(item.get("timeout_min") or 10) * 60
+            # A check runs in the folder the claim's round worked in, where its artifact was left, whichever loop runs it.
             where = item.get("cwd") if isinstance(item.get("cwd"), str) and os.path.isdir(item["cwd"]) else None
-            print(f"\n[loop] Gate {item.get('gate')} for [{item.get('id')}]" + (f" on {artifact}" if artifact else ""), flush=True)
+            print(f"\n[loop] Check {item.get('check')} for [{item.get('id')}]" + (f" on {artifact}" if artifact else ""), flush=True)
             try:
                 if isinstance(item.get("command"), list):
                     argv = [part.replace("{artifact}", artifact) for part in item["command"]]
                     argv = resolve(argv + ([] if any("{artifact}" in part for part in item["command"]) else [artifact]))
                     if os.name == "nt" and argv[0].lower().endswith((".cmd", ".bat")):
                         # cmd.exe would read the artifact's name, which a model wrote, as part of a command line
-                        raise ValueError(f"{Path(argv[0]).name} runs through cmd.exe, which cannot be handed an artifact safely; make the gate an .exe or a script run by an interpreter")
+                        raise ValueError(f"{Path(argv[0]).name} runs through cmd.exe, which cannot be handed an artifact safely; make the check an .exe or a script run by an interpreter")
+                    os.environ["HADES_CLAIM"] = str(item.get("id") or "")  # which claim this run is about, for a check that reads the record
                     code, output = run_harness(argv, "", limit, cwd=where)
-                    verdict = "passed" if code == 0 else "failed" if isinstance(code, int) else "error"
+                    # 0 passes; 2 is a check saying it could not run (machine or setup trouble), which is run again; any other code says no
+                    verdict = "passed" if code == 0 else "error" if code == 2 or not isinstance(code, int) else "failed"
                 else:  # a refuter: the harness itself, fresh, with a brief that holds only the claim
                     brief = str(item.get("brief") or "")
                     if item.get("problem"):
                         raise ValueError(str(item["problem"]))
-                    harness = resolve(item["harness"]) if isinstance(item.get("harness"), list) and item["harness"] else command  # the gate may run on another agent
+                    harness = resolve(item["harness"]) if isinstance(item.get("harness"), list) and item["harness"] else command  # the check may run on another agent
                     with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", prefix="refute-", delete=False) as f:
                         f.write(brief)
                     try:
                         code, output = run_harness([part.replace("{brief_file}", f.name).replace("{brief}", brief) for part in harness], brief, limit, cwd=where)
                     finally:
                         os.unlink(f.name)
-                    if item.get("kind") == "rate":  # a rater never stops a claim: it says how much an established one matters
-                        said = RATING.findall(COLOUR.sub("", output))
-                        rating = int(said[-1]) if said else None
-                        verdict = "error" if code != 0 or not said else "passed"
-                    else:
-                        said = VERDICT.findall(COLOUR.sub("", output))
-                        verdict = "error" if code != 0 or not said else {"refuted": "failed", "known": "known"}.get(said[-1].lower(), "passed")
+                    said = VERDICT.findall(COLOUR.sub("", output))
+                    verdict = "error" if code != 0 or not said else {"refuted": "failed", "known": "known"}.get(said[-1].lower(), "passed")
                     silent = silent + 1 if verdict == "error" else 0
                 detail = output.strip() if isinstance(code, int) else f"{output.strip()}\n{code}".strip()
             except (OSError, ValueError) as e:
-                verdict, detail = "error", f"the gate could not be started: {e}"
-            print(f"[loop] Gate {item.get('gate')} {verdict} for [{item.get('id')}]", flush=True)
-            try:
-                call("/api/events", {"project": a.project, "type": "research", "id": item.get("id"), "source": "gate", "gate": item.get("gate"),
-                                     "verdict": verdict, "detail": detail[-4000:], "checked": artifact, "fp": item.get("fp"), **({"rating": rating} if rating else {})})
+                verdict, detail = "error", f"the check could not be started: {e}"
+            print(f"[loop] Check {item.get('check')} {verdict} for [{item.get('id')}]", flush=True)
+            try:  # "gate" is the name the event keeps on disk
+                call("/api/events", {"project": a.project, "type": "research", "id": item.get("id"), "source": "gate", "gate": item.get("check"),
+                                     "verdict": verdict, "detail": detail[-4000:], "checked": artifact, "digest": item.get("digest") or "",
+                                     "fp": item.get("fp"), "secret": secret()})
+            except urllib.error.HTTPError as e:  # refused: it stays due, and the reason is worth reading (another work folder's key, checks that changed)
+                print(f"[loop] The server did not record that verdict: {e.read().decode('utf-8', 'replace')[:300]}", flush=True)
             except OSError:
-                pass  # it stays due (the server was away, or the gates changed while this one ran), and runs again after the next round
+                pass  # the server was away: it stays due, and runs again after the next round
+
+
+def framed(brief, cwd, timeout_min, keep=False):
+    """The brief as the round is sent it: what the server wrote, then where the round works, when it ends, and the
+    handoff to end with. None of these is in the record, and each changes what a round should do."""
+    brief += (f"\nYou are working in {cwd}. It persists: earlier rounds' files are here, the next round starts from what you leave "
+              "(programs included), and the checks run here on the path you name, so never overwrite an earlier artifact.\n")
+    brief += ("The round is over when your reply ends: nothing wakes you again, and a reply without the block below records nothing. "
+              + ("What you left running keeps running for the next round.\n" if keep else
+                 "What you left running is stopped then, a container that mounts this folder included.\n"))
+    if timeout_min:
+        brief += (f"The round is stopped at {timeout_min:g} minutes, and a stopped round leaves no handoff.\n")
+    return brief + "\n\n" + HANDOFF
+
+
+def containers(folder):
+    """The running containers that mount this folder. A fuzzer or a server a round starts in a container is its
+    background process too, and no signal to the round's own processes reaches it: it would outlive the round and the loop."""
+    try:
+        return subprocess.run(["docker", "ps", "-q", "--filter", f"volume={folder}"], capture_output=True, text=True, timeout=20,
+                              stdin=subprocess.DEVNULL).stdout.split()
+    except (OSError, subprocess.SubprocessError):  # no Docker here, or it is not running: then there is nothing of the kind
+        return []
+
+
+def end_containers(folder):
+    found = containers(folder)
+    if found:
+        print(f"[loop] Stopping {len(found)} container{'' if len(found) == 1 else 's'} the round left running on this folder", flush=True)
+        try:
+            subprocess.run(["docker", "rm", "-f", *found], capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
 
 def closing(output):
@@ -667,6 +712,8 @@ def main():
     finally:  # however the loop ends, the processes kept between rounds end with it
         end_all(KEPT)
         KEPT.clear()
+        if ROUNDS:  # only where a round has worked: this folder is then the loop's own
+            end_containers(os.getcwd())
 
 
 def run_loop():
@@ -680,7 +727,6 @@ def run_loop():
     p.add_argument("--max-hours", type=float, default=0, help="stop after this long (default: no limit)")
     p.add_argument("--timeout-min", type=float, default=0, help="end one round after this many minutes (default 0: no limit)")
     p.add_argument("--pause", type=float, default=5, help="seconds between rounds (default 5)")
-    p.add_argument("--no-notes", action="store_true", help="do not save each round's output to the project's Round notes page")
     p.add_argument("--keep-background", action="store_true", help="leave processes the agent started running between rounds; they still end when a round hits its time limit or the loop stops")
     # Split at the first "--" ourselves, so the harness command can contain any flags it likes.
     argv = sys.argv[1:]
@@ -718,7 +764,7 @@ def run_loop():
         if os.path.exists("STOP"):
             return finish("Loop stopped: found a STOP file")
         if a.max_iterations and n >= a.max_iterations:
-            return finish(f"Loop stopped: reached {a.max_iterations} rounds")
+            return finish(f"Loop stopped: reached {a.max_iterations} round{'' if a.max_iterations == 1 else 's'}")
         if a.max_hours and time.time() - started > a.max_hours * 3600:
             return finish(f"Loop stopped: reached {a.max_hours:g} hours")
         try:
@@ -729,10 +775,12 @@ def run_loop():
                 continue
             if state.get("over"):  # the launch this loop belongs to has used its spend limit
                 return finish(f"Loop stopped: {state['over']}")
-            brief, frame = call("/api/brief?" + query + "&as=json"), None
-            try:  # the server also says which frame it gave the round, so the round's note can be counted against it
+            if n and state.get("done"):  # after a round of its own: another would start from the same nothing
+                return finish(f"Loop stopped: {state['done']}")
+            brief, lead = call("/api/brief?" + query + "&as=json"), None
+            try:  # the server also says which lead it gave the round, so the round's note can be counted against it
                 given = json.loads(brief)
-                brief, frame = given["brief"], given.get("frame")
+                brief, lead = given["brief"], given.get("lead")
             except (ValueError, KeyError, TypeError):
                 pass
         except (OSError, ValueError) as e:
@@ -743,15 +791,13 @@ def run_loop():
         n += 1
         # Where it is working, and for how long: neither is in the record, and both change what a round should do.
         # The next round knows only the handoff and this folder, so both are where anything worth keeping has to go.
-        brief += (f"\nYou are working in {os.getcwd()}. It persists: earlier rounds' files are here, the next round starts from what you leave "
-                  "(programs included), and the gates run here on the path you name, so never overwrite an earlier artifact.\n")
-        if a.timeout_min:
-            brief += (f"The round is stopped at {a.timeout_min:g} minutes, and a stopped round leaves no handoff. The time is yours to use; "
-                      "finishing early gains nothing.\n")
-        brief += "\n\n" + HANDOFF
+        brief = framed(brief, os.getcwd(), a.timeout_min, a.keep_background)
+        ROUNDS.append(n)
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", prefix="brief-", delete=False) as f:
             f.write(brief)
-        say(a, f"Round {n} started", frame=frame)  # with a frame the round settles it; without one it widens
+        if os.name == "posix":
+            os.chmod(f.name, 0o644)  # a recipe may run the harness as another account, which has to be able to read its brief
+        say(a, f"Round {n} started", frame=lead)  # with a lead the round settles it; without one it widens ("frame" is its name in the record)
         began, stats = time.time(), {}
         try:
             argv = [part.replace("{brief_file}", f.name).replace("{brief}", brief) for part in command]
@@ -768,14 +814,16 @@ def run_loop():
         finally:
             os.unlink(f.name)
         stats = {"seconds": round(time.time() - began, 1), **stats}
-        if output.strip() and not a.no_notes:  # keep the harness's own account of the round where the person can read it
+        if not a.keep_background:
+            end_containers(os.getcwd())
+        if output.strip():  # keep the harness's own account of the round where the person can read it
             try:
                 call("/api/events", {"project": a.project, "type": "note", "agent": a.agent, "harness": a.harness,
                                      "key": f"Round {n} · {a.agent} · {time.strftime('%Y-%m-%d %H:%M')}",
-                                     "data": {"loop_session": a.session, "cwd": os.getcwd(), **({"frame": frame} if frame else {})}, "body": closing(output)})
+                                     "data": {"loop_session": a.session, "cwd": os.getcwd(), **({"frame": lead} if lead else {})}, "body": closing(output)})
             except OSError:
                 pass
-            run_gates(a, query, command)
+        run_checks(a, query, command)  # also after a round that printed nothing: what is still due is due all the same
 
         if code == 0:
             say(a, f"Round {n} finished (exit 0)", stats=stats)

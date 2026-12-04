@@ -1,6 +1,5 @@
-# project data and agent scratch space are local to each machine
+# project data is local to each machine (the loops work outside the checkout, in ~/.hades/work)
 projects/
-agent-work/
 STOP
 # generated
 __pycache__/
@@ -14,3 +13,5 @@ launchers.json
 
 # local research notes, not for publication
 notes/
+# older installs kept loop folders here; the server moves them to ~/.hades/work
+agent-work/

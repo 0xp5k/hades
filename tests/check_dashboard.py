@@ -15,6 +15,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
+os.environ["HADES_WORK"] = tempfile.mkdtemp(prefix="hades-work-")  # never the person's own work folder
 ALIVE = """
 import os
 import re
@@ -69,7 +70,6 @@ done("Handoff: " + brief, num_turns=2, total_cost_usd=0.25, usage={"input_tokens
     said = lambda text: [v.lower() for v in loop.VERDICT.findall(text)]
     assert said("thinking\n**Verdict:** refuted - issue 12\n") == ["refuted"] and said("- Verdict: stands - ran it twice") == ["stands"]
     assert said("Verdict: refuted - <the concrete evidence>\nVerdict: stands - <what you tried and where you looked>\nI could not decide.") == []
-    assert loop.RATING.findall("It is small.\n**Rating:** 2 - minor\nRating: 4 - on reflection") == ["2", "4"] and loop.RATING.findall("Rating: <1 to 5> - <the reason>") == []
     # Only a direct `claude -p` that reads its prompt on standard input is shown as it works.
     assert loop.streams(["claude", "-p", "--model", "sonnet"])
     assert not loop.streams(["claude", "-p", "--output-format", "json"])
@@ -119,7 +119,7 @@ done("Handoff: " + brief, num_turns=2, total_cost_usd=0.25, usage={"input_tokens
     runner_code = ("import json, sys; sys.path.insert(0, sys.argv[1]); from scripts import loop\n"
                    "loop.call = lambda path, body=None: '{}' if path.startswith('/api/project?') else 'b'\n"
                    "loop.time.sleep = lambda s: None\n"
-                   "sys.argv = ['loop.py', 'p', '--no-notes'] + sys.argv[2:]\nloop.main()")
+                   "sys.argv = ['loop.py', 'p'] + sys.argv[2:]\nloop.main()")
     bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])  # never the loop's to end
     with tempfile.TemporaryDirectory() as work:
         pids, strays, quiet = Path(work) / "pids", [], io.TextIOWrapper(io.BytesIO(), newline="\n")
@@ -154,7 +154,7 @@ done("Handoff: " + brief, num_turns=2, total_cost_usd=0.25, usage={"input_tokens
             try:
                 with patch.object(loop, "call", server), patch.object(loop.time, "sleep", lambda s: None), \
                         patch.object(loop, "LEFTOVER_WAIT", 0.5), patch.object(loop.sys, "stdout", shown), \
-                        patch.object(loop.sys, "argv", ["loop.py", "p", "--max-iterations", "2", "--no-notes", "--keep-background",
+                        patch.object(loop.sys, "argv", ["loop.py", "p", "--max-iterations", "2", "--keep-background",
                                                         "--", sys.executable, "-c", keeper]):
                     loop.main()
             finally:
@@ -256,7 +256,7 @@ done("Handoff: " + brief, num_turns=2, total_cost_usd=0.25, usage={"input_tokens
         try:
             with patch.object(loop, "call", server), patch.object(loop.time, "sleep", lambda s: None), \
                     patch.object(loop.sys, "stdout", io.TextIOWrapper(io.BytesIO(), newline="\n", encoding="utf-8")), \
-                    patch.object(loop.sys, "argv", ["loop.py", "p", "--agent", "a", "--max-iterations", "2", "--no-notes", "--",
+                    patch.object(loop.sys, "argv", ["loop.py", "p", "--agent", "a", "--max-iterations", "2", "--",
                                                     sys.executable, "-c", echo, loop.HANDOFF]):
                 loop.main()
         finally:
@@ -268,6 +268,45 @@ done("Handoff: " + brief, num_turns=2, total_cost_usd=0.25, usage={"input_tokens
                      "Loop stopped: reached 2 rounds"], texts
     finished = [e for e in events if e and e.get("text") == "Round 1 finished (exit 0)"]
     assert len(finished) == 1 and set(finished[0]["data"]["stats"]) == {"seconds"} and finished[0]["data"]["loop_session"], finished
+    try:  # the option that skipped the note, and with it the checks, is gone
+        with patch.object(loop.sys, "argv", ["loop.py", "p", "--no-notes", "--", "true"]), patch.object(loop.sys, "stderr", io.StringIO()):
+            loop.main()
+        raise AssertionError("--no-notes was accepted")
+    except SystemExit as error:
+        assert error.code == 2
+
+    # The checks run after every round, even one that printed nothing. A command check passes on 0, could not run on 2 and says
+    # no on anything else, and each verdict is sent with the key from the work folder, which neither the check nor the agent is given.
+    work = Path(os.environ["HADES_WORK"])
+    (work / ".hades").mkdir(parents=True, exist_ok=True)
+    (work / ".hades" / "key").write_text("the-key\n")
+    probe = "import os, sys; seen = repr(sorted(os.environ.items())) + repr(sys.argv); sys.exit(9 if 'the-key' in seen else int(sys.argv[1]))"
+    posted, asked, given = [], [], {}
+
+    def checking(path, body=None):
+        if path.startswith("/api/checks?"):
+            asked.append(path)
+            due = [{"id": f"k{code}", "check": "runs", "artifact": str(code), "fp": "f", "digest": "d" * 16, "command": [sys.executable, "-c", probe]} for code in (0, 1, 2)]
+            return json.dumps({"pending": [x for x in due if (x["id"], "runs") not in {(b["id"], b["gate"]) for b in posted}]})
+        if body and body.get("source") == "gate":
+            posted.append(body)
+        return "{}" if path.startswith("/api/project?") else "brief"
+    agent = "import os, sys; sys.stdin.read(); open('seen', 'w').write(repr(sorted(os.environ.items())))"  # prints nothing at all
+    with tempfile.TemporaryDirectory() as folder:
+        os.chdir(folder)
+        try:
+            with patch.object(loop, "call", checking), patch.object(loop.time, "sleep", lambda s: None), \
+                    patch.object(loop.sys, "stdout", io.TextIOWrapper(io.BytesIO(), newline="\n", encoding="utf-8")), \
+                    patch.object(loop.sys, "argv", ["loop.py", "p", "--agent", "a", "--max-iterations", "1", "--", sys.executable, "-c", agent]):
+                loop.main()
+            assert "the-key" not in Path(folder, "seen").read_text()
+        finally:
+            os.chdir(here)
+            for name, handler in signals.items():
+                signal.signal(getattr(signal, name), handler)
+    assert asked, "no checks were asked for after a round that printed nothing"
+    assert {b["id"]: b["verdict"] for b in posted} == {"k0": "passed", "k1": "failed", "k2": "error"}, posted
+    assert all(b["secret"] == "the-key" and b["digest"] == "d" * 16 and b["fp"] == "f" for b in posted), posted
 
 
 def check(directory):
@@ -286,7 +325,7 @@ def check(directory):
     message = "Review complete — résumé 日本語"
     for first in (True, False):
         proc = subprocess.Popen([sys.executable, "server.py", "--dashboard"], cwd=directory,
-                                env={**os.environ, "PROJECT_VIEW_PORT": str(port)})
+                                env={**os.environ, "PROJECT_VIEW_PORT": str(port), "HADES_WORK": str(Path(directory) / "work")})
         try:
             for _ in range(100):
                 if proc.poll() is not None:
@@ -301,16 +340,18 @@ def check(directory):
             assert [p["id"] for p in projects] == ["workspace"]
             with urlopen(base + "/", timeout=3) as page:
                 html = page.read().decode()
-            # The page is a viewer: it reads these, and writes only a launch, a stop and the loop settings. It writes nothing to the record.
+            # The dashboard can post to the board and control the loop.
             assert 'id="view"' in html
             for read in ("/api/projects", "/api/events?project=", "/api/research?project=", "/api/terminal?", "/api/run-details?"):
                 assert read in html, read
             wrote = set(re.findall(r'"(/api/[a-z/-]+)"', html)) - {"/api/projects"}
-            assert wrote == {"/api/launch", "/api/stop", "/api/project"}, wrote
+            assert wrote == {"/api/launch", "/api/stop", "/api/project", "/api/messages"}, wrote
+            markup_and_script = re.sub(r"<style>.*?</style>", "", html, flags=re.S)
             for gone in ("/api/terminal/send", "/api/frames", "/api/new", "reply_wait", "priority:", "direction:", "paused:", "answer:", "audited", "Iteration "):
-                assert gone not in html, gone
+                assert gone not in markup_and_script, gone
             with urlopen(base + "/AGENTS.md", timeout=3) as guide:
-                assert b"/api/status" in guide.read()
+                manual = guide.read()
+                assert b"/api/status" in manual and b"round inside the loop" not in manual  # rounds work outside the install and never read it
             # A page on another site cannot write here: not with its Origin, not as a plain form post, not under another name.
             for headers in ({"Origin": "https://other.example", "Content-Type": "application/json"}, {"Content-Type": "text/plain"}, {"Content-Type": "application/json", "Host": "evil.example"}):
                 try:
@@ -332,7 +373,7 @@ def check(directory):
             route = "/api/run-details?project=workspace&agent=fixture&session=sample&round="
             prompt = "\nReview Ω\r\n$HOME 'literal' <tag>\n"
             if first:
-                env = {**os.environ, "HADES_DETAILS_DB": str(Path(directory) / "agent-work/.hades/invocations.sqlite3"),
+                env = {**os.environ, "HADES_DETAILS_DB": str(Path(directory) / "work/.hades/invocations.sqlite3"),
                        "HADES_DETAILS_PROJECT": "workspace", "HADES_DETAILS_AGENT": "fixture",
                        "HADES_LAUNCH_SESSION": "sample", "HADES_DETAILS_ROUND": "1"}
                 command = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"]
@@ -342,14 +383,15 @@ def check(directory):
                 assert get(route + "1")[0]["argv"] == command
                 assert get(route + "2") == []
                 count = get("/api/projects")[0]["count"]
-                # What the page draws comes from the server: a queued frame, then a claim, each with its group and its place.
-                frame = get("/api/frames", {"project": "workspace", "frames": ["Look at the résumé parser"]})["added"][0]
+                # What the page draws comes from the server: a queued lead, then a claim, each with its group and its place.
+                lead = get("/api/leads", {"project": "workspace", "leads": ["Look at the résumé parser"]})["added"][0]
                 claim = get("/api/events", {"project": "workspace", "type": "research", "status": "supported", "agent": "fixture",
                                             "text": "The parser drops the last line"})["id"]
                 threads = {n["id"]: n for n in get("/api/research?project=workspace")}
-                assert {"bucket", "place", "working", "state", "at", "standing", "attempts", "budget", "history"} <= set(threads[frame]), sorted(threads[frame])
-                assert (threads[frame]["bucket"], threads[frame]["place"], threads[frame]["working"]) == ("queued", 1, None), threads[frame]
-                assert threads[claim]["bucket"] == "waiting" and threads[claim]["at"] and threads[claim]["place"] is None, threads[claim]
+                assert {"bucket", "place", "working", "state", "at", "standing", "attempts", "budget", "history"} <= set(threads[lead]), sorted(threads[lead])
+                assert (threads[lead]["bucket"], threads[lead]["place"], threads[lead]["working"]) == ("queued", 1, None), threads[lead]
+                # The project has no target, so it has no checks: the claim is a round's word, and is shown as not checked.
+                assert threads[claim]["bucket"] == "not_checked" and threads[claim]["at"] is None and threads[claim]["place"] is None, threads[claim]
                 # The settings dialog sends only these keys; the server keeps them, and refuses one it does not know.
                 loop = {"rounds": 3, "timeout_min": 20, "workers": 2, "spend": 12, "keep_background": True, "model": "sonnet"}
                 get("/api/project", {"project": "workspace", "loop": loop})
@@ -367,6 +409,8 @@ def check(directory):
                         assert error.code == 400, (old, error.code)
                     assert get("/api/projects")[0]["config"]["loop"] == loop, old
                 get("/api/project", {"project": "workspace", "loop": {}})
+                for i in range(21):
+                    get("/api/messages", {"project": "workspace", "agent": "fixture", "text": f"message {i}"})
                 # A round's note is what the Live page and the Overview's latest handoff read.
                 count = get("/api/projects")[0]["count"]
                 get("/api/events", {"project": "workspace", "type": "note", "agent": "fixture", "key": "Round 1 · fixture · now",
@@ -377,6 +421,9 @@ def check(directory):
                 notes = [e for e in get("/api/events?project=workspace")["events"] if e["type"] == "note"]
                 assert notes[-1]["body"] == "Handoff: " + message and notes[-1]["data"]["loop_session"] == "sample"
                 assert get("/api/projects")[0]["config"]["loop"] == {}
+            recent = get("/api/messages?project=workspace")
+            assert [m["text"] for m in recent] == [f"message {i}" for i in range(20, 0, -1)]
+            assert all(m["agent"] == "fixture" and m["ts"] for m in recent)
             assert get(route + "1")[0]["stdin"] == prompt
         finally:
             proc.terminate()
