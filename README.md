@@ -1,6 +1,4 @@
-<picture><source media="(prefers-color-scheme: dark)" srcset="logo-dark.png"><img src="logo.png" width="72" alt="Hades logo"></picture>
-
-# Hades
+<h1><picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/hades-lockup-white.svg"><img src="docs/brand/hades-lockup-black.svg" height="56" alt="Hades"></picture></h1>
 
 Hades runs an agent (Claude Code, Codex, any command) round after round against a target, looking for vulnerabilities. A result counts only after a program has replayed it: the input, against the target built with sanitizers, in a container, three runs of three. You start it and read the page; an assistant reads the same facts as text and steers it for you.
 
