@@ -84,6 +84,8 @@
   .top { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
   .top h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
   .top h1 span { font-weight: 400; margin-left: 8px; color: var(--muted-fg); }
+  .top h1.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .top:has(h1.unseen) { justify-content: flex-end; }
   .status { font-size: 13px; color: var(--muted-fg); }
   .status .bad { color: var(--red); }
 
@@ -477,7 +479,7 @@
   </aside>
   <main id="main">
     <div class="wrap">
-      <header class="top"><h1 id="title">Hades</h1><span class="status" id="status" role="status"></span></header>
+      <header class="top"><h1 id="title" class="unseen">Hades</h1><span class="status" id="status" role="status"></span></header>
       <section id="findings-bar" aria-label="Filters" hidden>
         <div class="stats" id="stats"></div>
         <div class="toolbar">
@@ -1804,6 +1806,7 @@ function render(force) {
   const fk = document.activeElement?.dataset.fk;
   if (nav !== lastNav) { lastNav = nav; [$("#pages").innerHTML, $("#pages-more").innerHTML] = nav.split("|"); }
   $("#title").innerHTML = p ? `${esc(page.title)}<span>${esc(projectTitle(p))}</span>` : "Hades";
+  $("#title").classList.toggle("unseen", !p);  // the logo names the app; the heading stays for screen readers
   $("#status").innerHTML = S.loaded || !S.connected ? statusLine(p, d) : "";
   const bar = S.loaded && p && page.id === "research" && !!S.research[p.id];
   $("#findings-bar").hidden = !bar;
