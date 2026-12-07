@@ -181,6 +181,21 @@ and writes one line, `<kind> in <where>`, to the file named by `$HADES_FAULT` wh
 A target that runs on another machine (a service on a second VM) is the same case: with `"image": "none"` the script
 sends the input there and judges the answer, and `reset` puts that machine back as it was before every run.
 
+**A target with no source.** Give the folder that holds the programs as `source`, leave `build` out and set
+`"crashes": true`. The target dying of SIGSEGV, SIGBUS, SIGILL or SIGFPE is then a fault, and so is an abort where the C
+library says it found the heap or the stack corrupted; an assertion, a plain `abort()` and an exit status alone are not.
+The check makes the run once more, followed by `kit/where.py` (ptrace, so Linux, and `python3` where the target runs),
+and the fault's place is the file and offset the process died at, such as `tool+0x11d0`: address randomization does not
+move it, so `distinct` can compare it. When the run died in a library, or at an address in no file, the place is the
+first of the tree's own code found on the stack, and the check says which. Each program in the tree is queued as a lead.
+
+**File write, file read, and who ran it.** Three optional keys ask the checks for steps short of, or beyond, plain code
+execution, each shown by something only the target could have done. `written` names a file that is taken away before
+every run: there afterwards, it is a file write. `secret` names a file every run puts words of its own in: a run whose
+output holds them is a file read. `privilege` (`"root"` or a user id) makes the planted program count only when that
+account started it, read from who owns the file it leaves. They work in a container, on this machine and on a `remote`
+Linux machine, and with `as`.
+
 **A reproduced fault, or code execution.** In every run a check makes, a small program exists at `/tmp/hades-win`. It
 leaves a mark that holds a number made for that run, so no input can leave the mark itself: the target has to start
 the program. A run in which it did has executed what the input chose. On the sanitizer build that is a fault like any
@@ -434,6 +449,13 @@ name in a recipe is looked up on PATH first, so `claude.cmd` shims start without
   mistaken for a later run's, because each run's flag is its own.
 - On another machine nothing reads a sanitizer's report, so a fault there is whatever the entry script reports. The
   no-container mode on the machine Hades runs on needs a POSIX shell: on a Windows host use containers.
+- A fault with no sanitizer (`crashes`) is placed by one instruction's offset in a file: two bad accesses a few instructions apart
+  in one function are two claims, and every fault that dies in the same library call from the same caller is one. A place read off
+  the stack is a hint, not an unwound frame. Nothing says whether the access was a read or a write, so such a fault weighs 1 until it
+  is taken further. A target that echoes its input to standard error and then aborts can make an abort read as corrupted memory.
+- `written` and `secret` show that the target made or gave back one file. A target with a documented way to do that passes without
+  any flaw, as one with a documented way to run a program passes the flag: the paths and the entries are yours to choose. A file the
+  checks' account cannot take away from the other machine stops the check until `reset` clears it.
 - Two faults in one function with the same kind of fault count as one, and one root cause reached through two
   functions counts as two. Each built target is kept as a container image named `hades-kit-<project>`; old ones are
   yours to remove.

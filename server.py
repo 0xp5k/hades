@@ -706,15 +706,17 @@ def queue(claims):
 
 def weight(got):
     """How much a reproduced fault is, 0 to 4, from the line reproduces printed and the sanitizer's own word on the access:
-    4 the target started the planted program, 3 a write to memory it should not reach, 2 a read of it, 1 anything else a
-    program saw (a crash on a null pointer, a stack that ran out, undefined behaviour, what an entry judged), 0 when no
+    4 the target started the planted program, 3 a write to memory it should not reach or a file it should not be able to
+    make, 2 a read of such memory or such a file, 1 anything else a program saw (a crash on a null pointer, a stack that
+    ran out, undefined behaviour, a program with no sanitizer dying of a fault signal, what an entry judged), 0 when no
     verdict that still counts says. It orders what is confirmed; it does not decide what is."""
     detail = (got.get("detail") or "") if got.get("verdict") == "passed" and got.get("live") else ""
     seen = SHOWN.search(detail)
     if not seen:
         return 0
-    if seen.group(1).startswith("code execution through "):
-        return 4
+    for step, worth in (("code execution", 4), ("file write", 3), ("file read", 2)):  # each shown by what only the target could have done
+        if seen.group(1).startswith(step + " through "):
+            return worth
     said = access(detail)
     if "zero page" in said or not said:
         return 1
@@ -1319,6 +1321,24 @@ def surface(tree, harness=(), least=50):
     return sorted(out, key=lambda x: (-x[1], x[0]))
 
 
+def programs(tree, harness=()):
+    """The programs and libraries in a tree that has no source, largest first, as (path in the tree, bytes): ELF, PE
+    and Mach-O files, known by how they begin. Where there is no source file to send a round to, these are the places."""
+    out = []
+    for f in tree.rglob("*"):
+        rel = f.relative_to(tree)
+        if not f.is_file() or f.is_symlink() or any(part.startswith(".") for part in rel.parts[:-1]) or any(rel.as_posix() == h or rel.as_posix().startswith(h + "/") for h in harness):
+            continue
+        try:
+            with open(f, "rb") as held:
+                head = held.read(4)
+        except OSError:
+            continue
+        if head == b"\x7fELF" or head[:2] == b"MZ" or head in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+            out.append((rel.as_posix(), f.stat().st_size))
+    return sorted(out, key=lambda x: (-x[1], x[0]))
+
+
 def set_target(data):
     """Give a project its target, and with it the checks that decide what counts: {"project", "source", "build",
     "entries"}, and optionally "release", "image", "harness", "seconds", "max_bytes", "remote", "system", "reset", "as", "lab", "lab_reset",
@@ -1354,8 +1374,22 @@ def set_target(data):
     entries = {"main": entries} if isinstance(entries, str) else entries
     if not source.is_absolute() or not source.is_dir():
         raise ValueError("source must be the full path of the folder that holds the target's source tree")
-    if not text("build"):
+    crashes = data.get("crashes") is True
+    if data.get("crashes") not in (None, False, True) or (crashes and text("remote")):
+        raise ValueError("crashes may only be true, and is for a target built or run on this machine or in a container: it dying of a fault signal is then a fault. On another machine an entry script has to judge that")
+    if not text("build") and not (crashes or text("remote")):  # a tree of programs with no source, or a target on another machine, has nothing to build
         raise ValueError('build is required: the command that builds the tree with sanitizers, for example "make CC=gcc CFLAGS=\'-g -O1 -fsanitize=address,undefined\'"')
+    steps = {}
+    for key, what in (("secret", "a file the target must not give back"), ("written", "a file the target must not be able to make")):
+        if data.get(key) is not None:
+            if not (text(key) and re.fullmatch(r"/[\w.+-]+(?:/[\w.+-]+)+", text(key)) and text("system") != "windows"):
+                raise ValueError(f"{key} is the full path of {what} (not on a Windows machine)")
+            steps[key] = text(key)
+    if data.get("privilege") is not None:
+        uid = 0 if data["privilege"] == "root" else data["privilege"]
+        if not (isinstance(uid, int) and not isinstance(uid, bool) and 0 <= uid < 1 << 31 and text("system") != "windows"):
+            raise ValueError('privilege is "root" or a user id: the planted program has to be started by that account for its flag to count (not on a Windows machine)')
+        steps["privilege"] = uid
     if not isinstance(entries, dict) or not 0 < len(entries) <= 12 or not all(isinstance(k, str) and re.fullmatch(r"\w[\w.-]{0,39}", k) and isinstance(v, str) and "/in" in v and len(v) <= 1000 for k, v in entries.items()):
         raise ValueError('entries must name 1 to 12 commands that each take the input at /in, for example {"cli": "./tool /in"}')
     harness = [posixpath.normpath(str(h).strip().replace("\\", "/")).strip("/")[:300] for h in data["harness"][:50]] if isinstance(data.get("harness"), list) else []  # ./tool.c is tool.c
@@ -1392,6 +1426,8 @@ def set_target(data):
     if (text("lab_reset") and not text("lab")) or (text("lab") and text("lab") == text("remote")):
         raise ValueError("lab is a second machine, the one the rounds may change; lab_reset is the command that puts it back")
     win = r"C:\Users\Public\hades-win.cmd" if text("system") == "windows" else text("program") or "/tmp/hades-win"  # the program whose starting is code execution
+    if len({win, win + ".flag", *[steps[k] for k in ("secret", "written") if k in steps]}) < 2 + sum(k in steps for k in ("secret", "written")):
+        raise ValueError("secret, written and the planted program are three different files")
     with LOCK:
         if working(project):
             raise ValueError("stop the project's loops first: a new target makes every earlier verdict stale")
@@ -1410,7 +1446,8 @@ def set_target(data):
             shutil.copytree(source, draft, symlinks=True, ignore=shutil.ignore_patterns(".git"))
             shutil.rmtree(tree, ignore_errors=True)
             os.replace(draft, tree)
-        spec = {"image": text("image", 200) or "gcc:14", "source": "src", "build": text("build"), "entries": entries,
+        spec = {"image": text("image", 200) or "gcc:14", "source": "src", "build": text("build") or "true", "entries": entries,
+                **({"crashes": True} if crashes else {}), **steps,
                 **({"release": text("release")} if text("release") else {}), **({"harness": harness} if harness else {}),
                 **{k: text(k, 1000) for k in ("remote", "system", "reset", "as", "lab", "lab_reset", "program") if text(k)}, **limits}
         (home / "target.json").write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
@@ -1438,11 +1475,18 @@ def set_target(data):
             (text("about", 600) or source.name) + (f" ({where})" if where else "") + ": the source tree your working folder starts as a copy of.",
             f"Untrusted input reaches it only through these entries, each run in the built tree with the input at /in (at most {size:,} bytes, and {seconds} s for one run):",
             *[f"- {k}: `{v}`" for k, v in entries.items()],
-            *(["Nothing an entry writes is read as a fault here, because an entry may be your own program: the one result that counts is code execution."] if spec.get("as") else
+            *(["Nothing an entry writes is read as a fault here, because an entry may be your own program: "
+               + ("what counts is what only the target could have done, as said below." if steps.get("written") or steps.get("secret") else "the one result that counts is code execution.")] if spec.get("as") else
+              ["Nothing reads a sanitizer's report from another machine: a fault there is what an entry is written to report itself, the same three runs of three."] if spec.get("remote") else
               ["A fault is a sanitizer report whose first frame in the tree is in the target's own code" + (f' (not in {", ".join(harness)})' if harness else "")
                + ", or what an entry is written to report itself, the same three runs of three. A hang, a leak and running out of memory are not faults."]),
+            *(["The target dying of a fault signal (SIGSEGV, SIGBUS, SIGILL, SIGFPE, or an abort where the C library says it found the heap or the stack corrupted) is a fault too, "
+               "the same three runs of three; its place is the file and offset it died at. An assertion, a plain abort() and an exit status alone are not."] if crashes else []),
+            *([f'The target making the file {steps["written"]}, which each run of a check takes away first, is a fault: a file write.'] if steps.get("written") else []),
+            *([f'Each run of a check puts words of its own in {steps["secret"]}. A run whose output holds them is a fault: a file read.'] if steps.get("secret") else []),
             f"Code execution is the target starting {win}" + (" on the machine it runs on" if spec.get("lab") else f' on {spec["remote"]}, the machine it runs on' if spec.get("remote") else "")
-            + ", a program that each run of a check puts there.",
+            + ", a program that each run of a check puts there."
+            + (f' It counts only when user {steps["privilege"]} started it: who owns the file it leaves says who that was.' if "privilege" in steps else ""),
             *([f'The target machine is the checks\' own. {spec["lab"]} is a copy of it that is yours: log in over ssh, debug on it, break it'
                + (f'; `{spec["lab_reset"]}` puts it back' if spec.get("lab_reset") else "") + "."] if spec.get("lab") else []),
             *(["In an entry {host} is the machine's name: the target's when a check runs it" + (", the lab's when you do." if spec.get("lab") else ".")] if any("{host}" in v for v in entries.values()) else []),
@@ -1459,7 +1503,11 @@ def set_target(data):
                             "Work only in your working folder, on this machine: nothing you write is aimed at anything but the target as built here. One artifact per fault.")
         save_config(project, cfg)
         files = surface(tree, harness)
-        queued = add_leads({"project": project, "leads": [{"text": f"{rel}: {lines:,} lines", "score": 1} for rel, lines in files[:100]]}) if files else {"added": []}
+        leads = [{"text": f"{rel}: {lines:,} lines", "score": 1} for rel, lines in files[:100]]
+        if not files:  # a tree with no source: its programs are the places to look
+            files = programs(tree, harness)
+            leads = [{"text": f"{rel}: a program of {size:,} bytes, with no source", "score": 2} for rel, size in files[:100]]
+        queued = add_leads({"project": project, "leads": leads}) if leads else {"added": []}
     return {**public_config(project), "leads": len(queued["added"]), "files": len(files),
             "check": shown([sys.executable, str(KIT / "vr.py"), "build", str(home.resolve())])}
 
@@ -1493,7 +1541,7 @@ def variants(project, claim):
     rep = ((n or {}).get("checks") or {}).get("reproduces") or {}
     seen = SHOWN.search(rep.get("detail") or "") if n and n["bucket"] == "confirmed" and not n.get("further") and rep.get("live") else None
     # Code execution with no report names no place in the code to look beside. The lead names the claim and not the file, so rounds spent on it are not counted as work on the file the fault is in.
-    if seen and not seen.group(1).startswith("code execution through "):
+    if seen and not re.fullmatch(r".* through [\w.-]+", seen.group(1)):  # one that names a place: code execution, a file made or given back, a death nothing could follow, name none
         add_leads({"project": project, "leads": [{"text": f"The mistake behind [{claim}] ({seen.group(1)}), made again elsewhere in the target", "score": 2}]})
 
 
@@ -1603,7 +1651,8 @@ def what_counts(project):
              (bool(undefined), "Undefined behaviour", "signed overflow, a bad shift, a null or misaligned pointer, an index past a fixed array, and what else that sanitizer checks" if "undefined" in undefined else "only these of its checks: " + ", ".join(undefined), "undefined-behaviour"),
              ("memory" in on, "Reads of uninitialized memory", "a value used before anything was written to it", "memory"))
     if alone:
-        no.append({"what": "Any fault short of code execution", "why": f"entries run as {alone} and may be the claim's own program, so nothing an entry writes is read as a fault"})
+        no.append({"what": "Any fault an entry reports" if spec.get("written") or spec.get("secret") else "Any fault short of code execution",
+                   "why": f"entries run as {alone} and may be the claim's own program, so nothing an entry writes is read as a fault"})
     else:
         for have, what, why, name in kinds:
             if have and reads:
@@ -1612,14 +1661,21 @@ def what_counts(project):
                 no.append({"what": what, "why": "nothing reads a sanitizer's report from another machine"})
             else:
                 no.append({"what": what, "why": f"the build line names no {name} sanitizer"})
+        if spec.get("crashes"):
+            yes.append({"what": "The target dying of a fault signal", "why": "SIGSEGV, SIGBUS, SIGILL, SIGFPE, or an abort where the C library says it found the heap or the stack corrupted; its place is the file and offset it died at", "from": "the target's \"crashes\""})
         if judged:
             yes.append({"what": "What an entry reports itself", "why": "the script writes the fault's line when the property it tests is broken", "from": ", ".join(judged[:6])})
         else:
             no.append({"what": "A wrong answer or a broken rule", "why": "such as a path that leaves its root or a check that is skipped: no sanitizer speaks for one, and no entry script here judges a run itself"})
         no.append({"what": "Data races", "why": "no check reads a thread sanitizer's report"})
-        no.append({"what": "A failed assertion or an abort", "why": "with no sanitizer report it is not a fault"})
+        no.append({"what": "A failed assertion or an abort", "why": "an assertion or a plain abort() is not memory gone wrong" if spec.get("crashes") else "with no sanitizer report it is not a fault"})
         if harness:
             no.append({"what": "A fault in the harness", "why": "its first frame in the tree has to be in the target's own code, not in " + ", ".join(harness[:6])})
+    for key, what, why in (("written", "A file write", "the target made {}, a file each run takes away first"), ("secret", "A file read", "what a run printed holds the words that run alone put in {}")):
+        if spec.get(key):
+            yes.append({"what": what, "why": why.format(spec[key]), "from": f'the target\'s "{key}"'})
+        else:
+            no.append({"what": what + " short of code execution", "why": f'the target names no "{key}" file for a run to show it by'})
     no.append({"what": "A hang, a leak, running out of memory", "why": f"no answer in {seconds} s is a hang, and none of the three is a fault"})
     no.append({"what": "Anything the entries cannot reach", "why": "only the input at /in changes between runs; the rest of each command is fixed"})
     # The same, as a plain list of names: every type of fault, and whether this target can show it.
@@ -1629,13 +1685,16 @@ def what_counts(project):
              {"name": "Undefined behaviour", "here": und, **({} if und else {"why": sanitizer("undefined-behaviour")})},
              {"name": "Uninitialized read", "here": uninit, **({} if uninit else {"why": sanitizer("memory")})},
              {"name": "Broken rule, judged by an entry", "here": bool(judged) and not alone, **({} if judged and not alone else {"why": "no entry script here judges a run itself"})},
+             {"name": "Death by a fault signal, with no sanitizer", "here": bool(spec.get("crashes")) and not alone, **({} if spec.get("crashes") and not alone else {"why": 'the target does not set "crashes"'})},
+             {"name": "File write", "here": bool(spec.get("written")), **({} if spec.get("written") else {"why": 'the target names no "written" file'})},
+             {"name": "File read", "here": bool(spec.get("secret")), **({} if spec.get("secret") else {"why": 'the target names no "secret" file'})},
              {"name": "Code execution", "here": True},
              {"name": "Remote code execution", "here": bool(far and alone), **({} if far and alone else {"why": 'the target has to run on another machine ("remote"), with the entries run as an account that cannot log in there ("as")'})},
              *[{"name": n, "here": False, "why": why} for n, why in (("Data race", "no check reads a thread sanitizer's report"), ("Hang", "not a fault here"), ("Memory leak", "not a fault here"), ("Out of memory", "not a fault here"))]]
     which = "the build as it ships" if spec.get("release") else f"{far}, as that machine runs the target" if far else "the sanitizer build"
-    execution = {"program": win, "on": which, **({"remote": True} if far and alone else {}),
+    execution = {"program": win, "on": which, **({"remote": True} if far and alone else {}), **({"as_user": spec["privilege"]} if spec.get("privilege") is not None else {}),
                  **({} if spec.get("release") or far else {"weak": "The target names no release build, so executes runs on the sanitizer build, which stops most exploits at their first bad write."})}
-    return {"types": types, "counts": yes, "not": no, "execution": execution, "only": "code execution" if alone else "",
+    return {"types": types, "counts": yes, "not": no, "execution": execution, "only": " or ".join(["code execution", *(["a file write"] if spec.get("written") else []), *(["a file read"] if spec.get("secret") else [])]) if alone else "",
             "limits": {"seconds": seconds, "max_bytes": size}, **({"as": alone} if alone else {}),
             "rule": "" if alone else "A fault counts when its first frame in the tree is in the target's own code and it shows the same in three runs of three. The target starting the planted program counts with no report at all.",
             "read_from": "the target: its build line, its entries and its harness files. A sanitizer that a build script turns on without the build line naming it is not seen here."}

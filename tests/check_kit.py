@@ -341,6 +341,52 @@ def check_here():
         (tmp / "some.json").write_text(json.dumps({"entry": "hook", "input_text": f"n=$(cat {tmp}/n 2>/dev/null || echo 0); echo $((n+1)) > {tmp}/n; [ $n != 1 ] || /tmp/hades-win"}))
         assert vr.reproduce(home, {**t, "entries": {"hook": "sh /in"}}, tmp / "some.json")[2] == "REPRODUCES: code execution through hook | the target started /tmp/hades-win | through hook | " \
             f"{len(json.loads((tmp / 'some.json').read_text())['input_text'])} byte input | 1 of 3"
+        # A target with no sanitizer (a program there is no source for) says what it can: with "crashes" it dying of a fault signal is a fault,
+        # and its place is the file and offset the run died at, read by following the run once more. An exit status alone is not one.
+        hook = {**t, "entries": {"hook": "sh /in"}}
+        built = vr.image(home, t)
+        shutil.copy(shutil.which("sh"), built / "mysh")  # some program of the tree's own to die in
+        dies = {**t, "crashes": True, "entries": {"cli": "./mysh /in"}}
+
+        def claim(name, text, **more):
+            (tmp / name).write_text(json.dumps({"input_text": text, **more}))
+            return tmp / name
+        ok, what, line, report = vr.reproduce(home, dies, claim("segv.json", "kill -SEGV $$"))
+        assert ok and line.startswith("REPRODUCES: SIGSEGV ") and line.endswith("| through cli | 13 byte input | 3 of 3") and "The target died of SIGSEGV" in report, (line, report)
+        if sys.platform == "linux":  # where.py follows a run with ptrace, which is Linux's
+            assert what.startswith("SIGSEGV in ") and "+0x" in what and not vr.flag(what), what
+            assert vr.reproduce(home, dies, claim("segv.json", "kill -SEGV $$"))[1] == what  # the same place every time: an offset in a file, which no randomization moves
+            assert "an exit status alone is not a fault" in vr.reproduce(home, dies, claim("fake.json", "exit 139"))[2]
+            said = subprocess.run([sys.executable, str(vr.TRACER), str(tmp / "where.json"), str(built), "--", "sh", "-c", "exit 3"], capture_output=True)
+            assert said.returncode == 3 and json.loads((tmp / "where.json").read_text()) == {}, said
+        else:
+            assert what == "SIGSEGV through cli" and vr.flag(what) and "could not be followed" in report, (what, report)
+        assert vr.reproduce(home, {**dies, "crashes": None}, tmp / "segv.json")[2].startswith("no sanitizer report (exit ")  # only where the target asks for it
+        assert "an assertion or an abort() is not a fault here" in vr.reproduce(home, dies, claim("abort.json", "echo 'tool: Assertion failed' >&2; kill -ABRT $$"))[2]
+        smashed = vr.reproduce(home, dies, claim("smash.json", "echo '*** stack smashing detected ***: terminated' >&2; kill -ABRT $$"))
+        assert smashed[0] and smashed[1].startswith("SIGABRT (stack smashing detected)") and "The C library said: *** stack smashing detected ***" in smashed[3], smashed
+        assert vr.died(139) == vr.died(-11) == "SIGSEGV" and vr.died(134) == "SIGABRT" and vr.died(137) is None and vr.died(1) is None and vr.died(None) is None
+        # Two steps below code execution are shown the way it is: by what only the target could have done. A file that each run takes away
+        # first is there again ("written"); what the run printed holds words this run alone put in a file ("secret"). One run that shows it has.
+        there, held = tmp / "made-here", tmp / "kept-here"
+        wrote = vr.reproduce(home, {**hook, "written": str(there)}, claim("wrote.json", f"echo x > {there}"))
+        assert wrote[2] == f"REPRODUCES: file write through hook | the target made {there} | through hook | {len(str(there)) + 9} byte input | 3 of 3" and not there.exists(), wrote
+        assert f"It belongs to user {os.getuid()}" in wrote[3] and vr.flag(wrote[1]) and vr.shown_alone(wrote[1])
+        assert not vr.reproduce(home, {**hook, "written": str(there)}, claim("none.json", "echo x"))[0]
+        there.write_text("left from before")  # one left by an earlier run is taken away, and earns nothing
+        assert not vr.reproduce(home, {**hook, "written": str(there)}, tmp / "none.json")[0] and not there.exists()
+        gave = vr.reproduce(home, {**hook, "secret": str(held)}, claim("gave.json", f"cat {held}"))
+        assert gave[2] == f"REPRODUCES: file read through hook | the target gave back what {held} held | through hook | {len(str(held)) + 4} byte input | 3 of 3" and not held.exists(), gave
+        assert not vr.reproduce(home, {**hook, "secret": str(held)}, claim("guess.json", "echo 0123456789abcdef0123456789abcdef"))[0]  # the words are made for each run
+        once = vr.reproduce(home, {**hook, "secret": str(held)}, claim("once.json", f"n=$(cat {tmp}/m 2>/dev/null || echo 0); echo $((n+1)) > {tmp}/m; [ $n != 1 ] || cat {held}"))
+        assert once[0] and once[2].endswith("| 1 of 3"), once
+        # "privilege" asks that the planted program was started by one account: who owns the flag's file says who that was.
+        me = os.getuid()
+        (tmp / "up.json").write_text(json.dumps({"entry": "hook", "input_text": "/tmp/hades-win"}))
+        assert vr.executes(home, {**hook, "privilege": me}, tmp / "up.json") == (True, f"EXECUTES: the target started /tmp/hades-win as user {me} | through hook | on the build as it ships | 14 byte input | 3 of 3")
+        low = vr.executes(home, {**hook, "privilege": me + 1}, tmp / "up.json")
+        assert low == (False, f'the input did not make the target start /tmp/hades-win on the build as it ships, 0 of 3: /tmp/hades-win was started as user {me}, not as user {me + 1}, which is the account "privilege" asks for'), low
+        assert not vr.reproduce(home, {**hook, "privilege": me + 1}, tmp / "up.json")[0]
         # The target may run on another machine. Then the program is planted there over ssh and its flag read back the same way, the machine is put
         # back before every run, and a flag that comes back on an empty input was not earned. (ssh is stood in for here: the other machine is this one.)
         (tmp / "bin").mkdir()
@@ -352,6 +398,16 @@ def check_here():
             (tmp / "far.json").write_text(json.dumps({"entry": "net", "input_text": "/tmp/hades-win", "exploit_text": "/tmp/hades-win"}))
             assert vr.executes(home, lab, tmp / "far.json") == (True, "EXECUTES: the target started /tmp/hades-win on lab@vm | through net | on the build as it ships | 14 byte input | 3 of 3")
             assert (tmp / "resets").read_text().count("again") == 4 and not Path("/tmp/hades-win").exists() and not Path("/tmp/hades-win.flag").exists()  # one run on nothing, then three
+            # The steps below code execution are shown on that machine too: the file is taken away there before each run and looked for after, and
+            # the words to give back are written there, so neither is earned from here.
+            away = {**lab, "written": str(tmp / "far-made"), "secret": str(tmp / "far-kept")}
+            (tmp / "farw.json").write_text(json.dumps({"entry": "net", "input_text": f"echo x > {tmp}/far-made"}))
+            assert vr.reproduce(home, away, tmp / "farw.json")[2].startswith(f"REPRODUCES: file write through net | the target made {tmp}/far-made | through net | "), vr.reproduce(home, away, tmp / "farw.json")
+            (tmp / "farr.json").write_text(json.dumps({"entry": "net", "input_text": f"cat {tmp}/far-kept"}))
+            assert vr.reproduce(home, away, tmp / "farr.json")[2].startswith(f"REPRODUCES: file read through net | the target gave back what {tmp}/far-kept held | through net | ")
+            assert not (tmp / "far-made").exists() and not (tmp / "far-kept").exists()
+            assert vr.executes(home, {**lab, "privilege": os.getuid()}, tmp / "far.json")[1].startswith(f"EXECUTES: the target started /tmp/hades-win as user {os.getuid()} on lab@vm | through net | ")
+            assert "not as user" in vr.executes(home, {**lab, "privilege": os.getuid() + 1}, tmp / "far.json")[1]
             (tmp / "far.json").write_text(json.dumps({"entry": "net", "input_text": "true"}))
             assert vr.executes(home, lab, tmp / "far.json")[1] == "the input did not make the target start /tmp/hades-win on lab@vm on the build as it ships, 0 of 3"
             for broken, why in (({"entries": {"rigged": "/tmp/hades-win; true"}}, "the flag came back from lab@vm on an empty input"), ({"remote": "lab@down"}, "cannot reach lab@down over ssh"),
