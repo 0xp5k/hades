@@ -129,7 +129,8 @@ the fault happens, so a project has checks only once it has a target, and until 
      "upstream": "github.com/mity/md4c", "about": "md4c 0.5.2, a Markdown parser"}
 
 - **source** is copied into the project as `src/` (without `.git`). That copy is what the checks build, and it is
-  locked: change it and every verdict is asked for again. Each loop starts in a copy of its own.
+  locked: change it and every verdict is asked for again. The kit's own programs are part of what a verdict is
+  bound to as well, so a changed `kit/vr.py` asks for them again too. Each loop starts in a copy of its own.
 - **build** runs once in the tree, in the `image` container (default `gcc:14`), with no network. Build with `-g` and
   the sanitizers you want to speak: address, undefined behaviour, memory.
 - **entries** are how untrusted bytes reach the target: each is a command run in the built tree with the input at
@@ -231,7 +232,8 @@ Add to what the target gave, or write the whole list for a project with no sourc
 - **At least one required check must be a command.** A list of refuters alone is no checks at all.
 - **An extra check** is a command or refuter with `"required": false`. It runs only on claims the required checks
   have confirmed, and whatever it says the claim stays confirmed. Confirmed results are ordered by how many
-  extra checks each also passed; Hades asks no model how much a result matters.
+  extra checks each also passed, then by what the fault was as the check printed it (the planted program started, a write,
+  a read, anything else: `weight`, 4 to 1); Hades asks no model how much a result matters.
 
 **Which run when.** Every due check runs after each research round, so the next brief carries the verdicts. A refuter
 is a whole round of a model, so make a check a command whenever a program can decide it, and among checks of the same

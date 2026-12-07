@@ -165,8 +165,10 @@ def launch_env(a, n, argv, directory):
 
 
 LEFTOVER_WAIT = 5  # seconds the output may stay open after the harness itself has exited
+KEEP = 40000  # characters of a round's output kept for its note: a handoff is saved whole up to 30000 (see closing), and has to be here to be found
 
 
+NOTES = "NOTES.md"  # the rounds' own notes on the target, in the folder they work in
 GRACE = 3  # seconds a process gets to finish its files after SIGTERM, before SIGKILL
 ROUNDS = []  # one entry per round this loop has started
 KEPT = []  # with --keep-background, the families of earlier rounds; they end when the loop does
@@ -405,20 +407,20 @@ def run_harness(args, brief, timeout, env=None, keep=False, cwd=None):
             pass
     threading.Thread(target=feed, daemon=True).start()
     # Mirror flushed output even when the child has not written a newline. Keep just the
-    # final note in memory; stderr already goes directly to the launching terminal.
+    # end of it in memory, enough to hold a whole handoff; stderr already goes directly to the launching terminal.
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     tail = ""
     try:
         for chunk in read_output(proc):
             sys.stdout.buffer.write(chunk)
             sys.stdout.buffer.flush()
-            tail = (tail + decoder.decode(chunk))[-6000:]
+            tail = (tail + decoder.decode(chunk))[-KEEP:]
     except BaseException:  # Ctrl-C or the dashboard's Stop: the harness's own group does not hear it, so end it here
         family.end()
         raise
     finally:
         done.set()
-    tail = (tail + decoder.decode(b"", final=True))[-6000:]
+    tail = (tail + decoder.decode(b"", final=True))[-KEEP:]
     code = proc.wait()
     finish_round(family, keep, timed_out.is_set())
     # Windows programs end lines with \r\n; the saved note uses plain newlines everywhere
@@ -457,7 +459,7 @@ class Screen:
                 sys.stdout.buffer.write(text.encode("utf-8", errors="replace"))
                 sys.stdout.buffer.flush()
                 self.fresh = text.endswith("\n")
-                self.tail = (self.tail + text)[-6000:]
+                self.tail = (self.tail + text)[-KEEP:]
 
     def line(self, text):
         with self.lock:
@@ -676,6 +678,9 @@ def framed(brief, cwd, timeout_min, keep=False):
                  "What you left running is stopped then, a container that mounts this folder included.\n"))
     if timeout_min:
         brief += (f"The round is stopped at {timeout_min:g} minutes, and a stopped round leaves no handoff.\n")
+    brief += (f"{NOTES} in this folder is what the rounds here have learned about the target that the next should not have to learn again "
+              "(how to build and run it, the input's format, where things are, what was tried and what it showed). Read it first if it is there, "
+              "and before you end add what you learned. It is your notes, not the record: nothing reads it but the next round.\n")
     return brief + "\n\n" + HANDOFF
 
 

@@ -297,16 +297,33 @@ def walk(folder):
 
 
 def fingerprint(project, cfg, gates=None, lock=None):
-    """What the question is bound to: the checks as configured, and the files in the project's folder that the person
-    locked (the exact question, the check's own script). A verdict is bound to its own check and the locked files (see
+    """What the question is bound to: the checks as configured, the kit's own programs when a check runs one, and the
+    files in the project's folder that the person locked (the exact question, the check's own script). A verdict is bound to its own check and the locked files (see
     sealed): change either and it is stale, and counts for nothing until that check has run again."""
     gates = gates_of(cfg) if gates is None else gates
     if not gates:
         return ""
     seal = hashlib.sha256(json.dumps(gates, sort_keys=True).encode())
+    if any("{kit}" in part for g in gates for part in g.get("command", [])):  # a check the kit runs is the kit's program too: change that and its verdicts are stale
+        seal.update(kit_seal())
     for part in locked(project, cfg) if lock is None else lock:
         seal.update(part)
     return seal.hexdigest()[:16]
+
+
+KIT_HASHED = {}  # the kit's files -> (their modification times and sizes, their hash)
+
+
+def kit_seal():
+    """What the kit's programs hold, as one piece of a fingerprint. Read again only when a file's time or size changes."""
+    files = sorted(f for f in KIT.glob("*.py") if f.is_file())
+    stamp = tuple((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in files)
+    if KIT_HASHED.get("kit", (None, None))[0] != stamp:
+        seal = hashlib.sha256()
+        for f in files:
+            seal.update(f.name.encode() + b"\0" + hashlib.sha256(f.read_bytes()).digest())
+        KIT_HASHED["kit"] = (stamp, b"kit" + seal.digest())
+    return KIT_HASHED["kit"][1]
 
 
 def sealed(project, cfg):
@@ -687,6 +704,23 @@ def queue(claims):
     return sorted((n for n in claims if n["lead"] and not n["stalled"]), key=lambda n: (-n["priority"], -(n["budget"] - bool(n.get("doubt"))), n["born"]))  # by score: a second look's extra round does not move it up
 
 
+def weight(got):
+    """How much a reproduced fault is, 0 to 4, from the line reproduces printed and the sanitizer's own word on the access:
+    4 the target started the planted program, 3 a write to memory it should not reach, 2 a read of it, 1 anything else a
+    program saw (a crash on a null pointer, a stack that ran out, undefined behaviour, what an entry judged), 0 when no
+    verdict that still counts says. It orders what is confirmed; it does not decide what is."""
+    detail = (got.get("detail") or "") if got.get("verdict") == "passed" and got.get("live") else ""
+    seen = SHOWN.search(detail)
+    if not seen:
+        return 0
+    if seen.group(1).startswith("code execution through "):
+        return 4
+    said = access(detail)
+    if "zero page" in said or not said:
+        return 1
+    return 3 if said.startswith("a write") else 2
+
+
 def merged(events, type):
     """Latest state of each thing of this type, keyed by id (or by key). "_i" is where it last changed."""
     out = {}
@@ -765,6 +799,9 @@ def research(project, query=""):
         # How much stands behind a confirmed claim: the extra checks it also passed. A model's opinion of how much it matters is not counted.
         n["beyond"] = sum(1 for g in gates if g.get("required") is False and ((n.get("checks") or {}).get(g["name"]) or {}).get("live")
                           and n["checks"][g["name"]]["verdict"] == "passed") if n["state"] == "confirmed" else 0
+        # What the fault was, as the check that replayed it printed: a confirmed write comes before a read, and a read before a crash
+        # on a null pointer. Read from the check's output, never from what a round said of it.
+        n["weight"] = weight(((n.get("checks") or {}).get("reproduces") or {})) if n["state"] == "confirmed" else 0
         # The one group each thread is in, said once, here.
         n["bucket"] = ({"confirmed": "confirmed", "failed": "not_passed", "error": "not_passed", "checking": "checking"}.get(n["state"], "not_checked") if n.get("status") == "supported"
                        else "ruled_out" if n.get("status") == "contradicted" else "dropped" if settled else "out_of_rounds" if n["stalled"] else "queued")
@@ -1941,7 +1978,7 @@ def plan(project, agent, hold=False):
         return [*([f'{indent}Passed: {", ".join(through)}.'] if through else []),
                 f'{indent}Did not pass {n["at"]} ({word}) on {got.get("checked") or n.get("artifact") or "the claim alone"}' + (":\n" + said if said.strip() else ".")]
 
-    confirmed = sorted((n for n in live if n["state"] == "confirmed"), key=lambda n: -n["beyond"])
+    confirmed = sorted((n for n in live if n["state"] == "confirmed"), key=lambda n: (-n["beyond"], -n["weight"]))
     if confirmed:
         out += ["", f"CONFIRMED (passed {'every required check' if len(stops) > 1 else 'the required check'}: build on these; to take one further, claim it again starting the Results line with its id)",
                 *[f'- [{n["id"]}] {n.get("text", "")[:300]}' + (f' (artifact: {n["artifact"]})' if n.get("artifact") else "") + extras(n, gates) for n in confirmed[:20]], *more(confirmed, 20)]
@@ -2203,7 +2240,7 @@ def status(project, base):
     if by("confirmed"):
         out += ["", "CONFIRMED (passed every required check; those that also passed extra checks first)",
                 *[title(n) + extras(n, gates) + (f' (artifact: {n["artifact"]})' if n.get("artifact") else "")
-                  for n in sorted(by("confirmed"), key=lambda n: -n["beyond"])[:20]],
+                  for n in sorted(by("confirmed"), key=lambda n: (-n["beyond"], -n["weight"]))[:20]],
                 *([f'  and {len(by("confirmed")) - 20} more'] if len(by("confirmed")) > 20 else [])]
     further = [n for n in claims if n.get("taken_further")]
     out += ["", "TAKEN FURTHER (confirmed, and now dropped for the confirmed claim that goes further)",

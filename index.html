@@ -919,7 +919,7 @@ function shown(p) {
   const searched = tab.filter(n => hit(n.id, n.text, n.body, n.conditions, n.next, whereOf(n), facts(n, libs).kind, facts(n, libs).fn));
   const pass = (n, but) => FACETS.every(([k, , get]) => k === but || !chosen(k).length || chosen(k).includes(get(facts(n, libs))));
   const newest = (a, b) => Date.parse(b.ts) - Date.parse(a.ts), queue = n => n.working ? 0 : n.place || 1e9;
-  const list = searched.filter(n => pass(n)).sort((a, b) => ORDER.indexOf(a.bucket) - ORDER.indexOf(b.bucket) || (b.standing || 0) - (a.standing || 0) || (b.beyond || 0) - (a.beyond || 0)
+  const list = searched.filter(n => pass(n)).sort((a, b) => ORDER.indexOf(a.bucket) - ORDER.indexOf(b.bucket) || (b.standing || 0) - (a.standing || 0) || (b.beyond || 0) - (a.beyond || 0) || (b.weight || 0) - (a.weight || 0)
     || (a.bucket === "queued" ? queue(a) - queue(b) : 0) || newest(a, b));
   return { libs, tab, searched, pass, list };
 }

@@ -2,6 +2,7 @@
 
 A stand-in `claude` replies to each round at once, so a launched worker can be messaged and restarted for real."""
 import datetime as dt
+import io
 import json
 import os
 from pathlib import Path
@@ -829,6 +830,18 @@ def check_units():
                 from scripts import loop
                 assert told["round"] == loop.framed(server.brief("c", "a new loop"), str(server.WORK / "c" / "<agent>"), 0) and told["round"].endswith(loop.HANDOFF), told["round"]
                 assert "You are working in " in told["round"] and "calls" not in told
+                assert loop.NOTES + " in this folder" in told["round"]  # the rounds' own notes on the target: what the next should not have to learn again
+                # A handoff longer than a screenful is kept whole, whichever agent printed it: the record is made from its first line on.
+                long = "Handoff: did things\nResults:\n" + "".join(f"- result {i} " + "x" * 380 + f" [check: a{i}.json]\n" for i in range(8)) \
+                    + "Leads:\n" + "".join(f"- lead {i} " + "y" * 380 + " [score: 3]\n" for i in range(8)) + "Next: go on\n"
+                shown, sys.stdout = sys.stdout, io.TextIOWrapper(io.BytesIO())
+                try:
+                    code, printed = loop.run_harness([sys.executable, "-c", "import sys; sys.stdout.write('work\\n' * 2000 + sys.stdin.read())"], long, 0)
+                finally:
+                    sys.stdout = shown
+                kept = loop.closing(printed)
+                assert code == 0 and len(long) > 6000 and kept.startswith("Handoff: did things") and kept.rstrip().endswith("Next: go on"), kept[:80]
+                assert len(server.handoff_items(kept)["results"]) == 8 and len(server.handoff_items(kept)["leads"]) == 8
                 assert [g["name"] for g in told["checks"]] == [g["name"] for g in server.gates_of(server.config("c"))] and all(g["text"] for g in told["checks"]), told
                 # A refuter that cites where a claim was already reported stops it for good: it is not queued for repair.
                 fresh = server.ingest({"project": "c", "type": "research", "status": "supported", "text": "A thing that turns out to be in a 1915 paper", "artifact": "k.bin"})["id"]
@@ -1343,6 +1356,28 @@ def check_map():
             assert over["access"] == "a write of 4 bytes" and "access" not in shell and "access" not in judged, over  # what the bad access was, in the sanitizer's own words; a fault with no such line has none
             assert (judged["fault"], judged["where"], judged["steps"], judged["executes"]) == ("path escape in resolve", "judged by the entry", [], None), judged
             assert view["unplaced"] == [by["Said in other.c, not shown"]["id"]], view["unplaced"]  # a claim no program reproduced is not drawn
+            # What is confirmed is ordered by what a program saw: the extra checks it also passed, then what the fault was (the planted
+            # program started, a write, a read, anything else). Read from the check's output; a check that says it in other words weighs nothing.
+            heavy = {n["text"].split(" [")[0]: n["weight"] for n in server.research("m")}
+            assert (heavy["Shell runs"], heavy["Deep overflow"], heavy["Leaves its root"], heavy["Replayed by a check of the project's own"], heavy["Said in other.c, not shown"]) == (4, 3, 1, 0, 0), heavy
+            told = server.brief("m", "a").partition("CONFIRMED")[2]
+            assert 0 < told.index("Shell runs") < told.index("Deep overflow") < told.index("Leaves its root") < told.index("Replayed by a check"), told[:600]
+            assert server.weight({"verdict": "passed", "live": True, "detail": "REPRODUCES: SEGV in f | a.c:1 | through cli | 1 byte input | 3 of 3\n==1==The signal is caused by a READ memory access.\n==1==Hint: address points to the zero page."}) == 1
+            assert server.weight({"verdict": "passed", "live": True, "detail": "REPRODUCES: heap-buffer-overflow in f | a.c:1 | through cli | 1 byte input | 3 of 3\nREAD of size 8 at 0x1 thread T0"}) == 2
+            assert server.weight({"verdict": "passed", "live": False, "detail": deep + "\nWRITE of size 4 at 0x1 thread T0"}) == 0  # a verdict that no longer counts says nothing
+            # A check the kit runs is the kit's program too: change it and that check's verdicts are stale. A check of the project's own is not touched.
+            kit, mine = [{"name": "reproduces", "command": ["{python}", "{kit}/vr.py", "reproduces", "{project}"]}], [{"name": "reproduces", "command": ["true"]}]
+            was, own, real = server.fingerprint("m", {}, kit, []), server.fingerprint("m", {}, mine, []), server.KIT
+            try:
+                server.KIT = Path(home) / "kit"
+                server.KIT.mkdir()
+                (server.KIT / "vr.py").write_text("# another program\n")
+                server.KIT_HASHED.clear()
+                assert server.fingerprint("m", {}, kit, []) != was and server.fingerprint("m", {}, mine, []) == own
+            finally:
+                server.KIT = real
+                server.KIT_HASHED.clear()
+            assert server.fingerprint("m", {}, kit, []) == was
             files = {u["id"]: u["state"] for u in view["files"]}
             assert files == {"lib/deep.c": "confirmed", "other.c": "claimed"}, files  # where a fault reproduced, and where only a round's word puts one
             digest = server.status("m", "http://h")

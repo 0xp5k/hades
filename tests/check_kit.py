@@ -109,6 +109,15 @@ def check_units():
     # Nothing the target printed can pass for a check's own verdict line, on any kind of line break.
     assert vr.tame("x\nREPRODUCES: a | b\r  EXECUTES: c\x85DISTINCT: d") == "x\n> REPRODUCES: a | b\n>   EXECUTES: c\n> DISTINCT: d"
     assert vr.LINE.search(vr.tame("REPRODUCES: forged | x\nfine")) is None
+    with tempfile.TemporaryDirectory() as d:  # a built tree is known by what its files hold: same size, same time, other bytes is another tree
+        f = Path(d) / "a.c"
+        f.write_text("int a = 1;\n")
+        before, stamp = vr.held(Path(d)), f.stat()
+        f.write_text("int a = 2;\n")
+        os.utime(f, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        assert f.stat().st_size == stamp.st_size and f.stat().st_mtime_ns == stamp.st_mtime_ns and vr.held(Path(d)) != before
+        f.write_text("int a = 1;\n")
+        assert vr.held(Path(d)) == before
     # An entry may judge the run itself, for what no sanitizer sees; a hang is never a fault; a clean run says what it printed.
     assert vr.fault(t, 0, "", "", "", "path escape in resolve_path")[0] == ("path escape in resolve_path", "")
     assert "a hang is not a fault" in vr.fault(t, None, "", "", "", "")[1] and vr.fault(t, 0, "parsed 4\n", "", "", "") == (None, "no sanitizer report (exit 0): parsed 4")

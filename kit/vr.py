@@ -313,16 +313,26 @@ def target(project):
     return home, t
 
 
+def held(src):
+    """What a source tree holds, as one hash: each file's path and contents. Not its size and time: a file changed
+    and set back to its old time is another tree, and has to be built again."""
+    tree = hashlib.sha256()
+    for p in sorted(src.rglob("*")):
+        if p.is_file():
+            one = hashlib.sha256()
+            with open(p, "rb") as f:
+                for piece in iter(lambda: f.read(1 << 20), b""):
+                    one.update(piece)
+            tree.update(f"{p.relative_to(src).as_posix()}\0{one.hexdigest()}\n".encode())
+    return tree.hexdigest()
+
+
 def image(home, t, build=None):
     """The built target: the name of a container image, with the tree copied to /work and the build run there with no
     network, or with "image": "none" the folder on this machine it was built in. It is built on first use and kept
-    until the tree, the build command or the base image's name changes. build is the sanitizer build unless given."""
-    src, tree = home / t["source"], hashlib.sha256()
-    for p in sorted(src.rglob("*")):
-        if p.is_file():
-            info = p.stat()
-            tree.update(f"{p.relative_to(src).as_posix()}\0{info.st_size}\0{info.st_mtime_ns}\n".encode())
-    seal = lambda how: hashlib.sha256(json.dumps([t["image"], how, tree.hexdigest()]).encode()).hexdigest()[:16]
+    until what the tree's files hold, the build command or the base image's name changes. build is the sanitizer build unless given."""
+    src, tree = home / t["source"], held(home / t["source"])
+    seal = lambda how: hashlib.sha256(json.dumps([t["image"], how, tree]).encode()).hexdigest()[:16]
     name, build = re.sub(r"[^a-z0-9_.-]", "-", home.name.lower()), build or t["build"]
     if home.resolve() not in src.resolve().parents:  # another version of the tree (a retest): built under a name of its own
         name += "-other"
