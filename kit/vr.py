@@ -29,6 +29,10 @@ PROJECT is the project's folder. Its target.json says what the target is:
    "lab": "root@lab-vm",                     optional, with "remote": a copy of that machine that is the rounds' own
    "lab_reset": "virsh snapshot-revert lab clean",  optional, with "lab": what puts the lab machine back
    "program": "/opt/hades-win",              optional, with "remote": where the program is put there, if not /tmp/hades-win
+   "crashes": true,                          optional, not with "remote": the target dying of a fault signal is a fault (see below)
+   "written": "/tmp/hades-made",             optional: a file the target must not be able to make; one there after a run is a file write
+   "secret": "/tmp/hades-kept",              optional: a file the target must not give back; each run puts its own words in it
+   "privilege": "root",                      optional: the planted program counts only when this account ("root" or a user id) started it
    "seconds": 20, "max_bytes": 1048576}      optional limits on one run and on one input
 
 ARTIFACT is a JSON file a round wrote: {"entry": "cli", "input_hex": "..."}, with "input_text" or "input_file" (a path
@@ -40,6 +44,20 @@ A fault is a sanitizer report (AddressSanitizer, MemorySanitizer, UndefinedBehav
 source tree is outside the harness files. A target with no sanitizer to speak for it can have an entry that judges the
 run itself and writes one line, "<kind> in <where>", to the file named by $HADES_FAULT. A hang, a leak and running out
 of memory are not faults.
+
+A program there is no source for cannot be built with a sanitizer. With "crashes" it dying of SIGSEGV, SIGBUS, SIGILL
+or SIGFPE is a fault, and so is an abort where the C library says it found the heap or the stack corrupted; an
+assertion, a plain abort() and an exit status alone are not. The run is made once more, followed by where.py, and the
+fault's place is the file and offset the process died at ("tool+0x11d0"), or the first of the tree's own code on the
+stack when it died in a library or at an address in no file. Where the run cannot be followed (no python3 in the
+image, no ptrace) the fault has no place, and two such claims are one only when their inputs are the same bytes.
+
+Two steps below code execution are shown the way it is, by what only the target could have done. "written" names a
+file that is taken away before each run: one that is there after it is a file write. "secret" names a file each run
+puts words of its own in: a run whose output holds them is a file read. On another machine both are done there, over
+ssh. Like the flag, one run that shows either has shown it. "privilege" asks more of the flag: the file the planted
+program leaves has to belong to that account, which is the system's word on who started it; that is how an input
+that takes a low account to root is told from one that only runs a program as the low account.
 
 Code execution is shown one way: in every run a small program exists at /tmp/hades-win, and it leaves a mark only this
 kit can read. A run in which the target was made to start it has executed what the input chose, and no input can
@@ -127,13 +145,25 @@ def options(secret, halt):
     know, and the exit status the undefined-behaviour sanitizer stops with, which the target cannot know either."""
     logs = f"log_path=/hades-out/san-{secret}:exitcode={halt}"
     return {"ASAN_OPTIONS": f"detect_leaks=0:allocator_may_return_null=1:{logs}", "MSAN_OPTIONS": logs,
-            "UBSAN_OPTIONS": f"print_stacktrace=1:halt_on_error=1:{logs}", "HADES_FAULT": f"/hades-out/fault-{secret}"}
+            "UBSAN_OPTIONS": f"print_stacktrace=1:halt_on_error=1:{logs}", "HADES_FAULT": f"/hades-out/fault-{secret}",
+            "HADES_WHERE": f"/hades-out/where-{secret}"}
 
 
 def tame(text):
     """Text the target had a hand in, made unable to pass for a check's own verdict line."""
     return VERDICT.sub("> ", "\n".join(text.splitlines()))
 WIN, EXEC = "/tmp/hades-win", "code execution"  # the program a run proves code execution by starting, and what that fault is called
+WROTE, GAVE = "file write", "file read"  # the two steps below it, shown the same way: by something only the target could have done
+SIGNALS = {11: "SIGSEGV", 7: "SIGBUS", 4: "SIGILL", 8: "SIGFPE", 6: "SIGABRT"}  # what a program with no sanitizer dies of when memory went wrong
+# An abort is a fault only when the C library says why: it found the heap or the stack corrupted. An assertion is not.
+CORRUPT = re.compile(r"\*\*\* (stack smashing detected|buffer overflow detected) \*\*\*|^(?:malloc|free|realloc|munmap_chunk|malloc_consolidate)\(\): [a-z]|"
+                     r"^double free or corruption|^corrupted (?:size|double-linked list)|^malloc: (?:top chunk is corrupt|unsorted double linked list corrupted)", re.M)
+TRACER = Path(__file__).resolve().with_name("where.py")  # says where a program with no sanitizer died (see there)
+
+
+def died(code):
+    """The fault signal an exit status says ended the run ("SIGSEGV"), or None: a shell reports it as 128 + its number."""
+    return SIGNALS.get(-code if code < 0 else code - 128 if 128 < code < 160 else 0) if isinstance(code, int) and not isinstance(code, bool) else None
 FAR = r"C:\Users\Public\hades-win.cmd"  # the same program on a Windows machine, where any account may write and run it
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 
@@ -184,25 +214,43 @@ def other(t):
     return ["sudo", "-n", "-u", t["as"], "--"] if t.get("as") and t["as"] != whoami() else []
 
 
-def plant(t, mark):
+def plant(t, mark, leak=""):
     """Put the program on the other machine, with this run's flag in it, and clear any flag left there. The machine
-    says so itself: a run made with no program there could only say no, whatever the input does."""
+    says so itself: a run made with no program there could only say no, whatever the input does. With "secret", the
+    file the target must not give back is written there too, holding this run's own words; with "written", the file the
+    target must not be able to make is taken away first, and a run does not start while it is still there."""
     if t.get("system") == "windows":
         said = far(t, powershell(f"Remove-Item -ErrorAction SilentlyContinue '{FAR}.flag'; Set-Content -NoNewline -Encoding ascii -Path '{FAR}' -Value '@>\"{FAR}.flag\" echo {mark}'; "
                                  f"if ((Get-Content -Raw '{FAR}') -match '{mark}') {{ 'planted' }}"))
     else:
         at = shlex.quote(planted(t))  # the flag is written for anyone to replace: the account the target runs as may not be the one that reads it
-        said = far(t, f"rm -f {at}.flag; cat > {at} && chmod 755 {at} && echo planted", f"#!/bin/sh\numask 0\nprintf %s {mark} > {at}.flag\n".encode())
+        made, kept = (shlex.quote(t[k]) if t.get(k) else "" for k in ("written", "secret"))
+        said = far(t, f"rm -f {at}.flag; " + (f"rm -f {made}; if [ -e {made} ] || [ -L {made} ]; then echo stuck; fi; " if made else "")
+                   + (f"rm -f {kept}; printf %s {leak} > {kept} && chmod 644 {kept} || echo unkept; " if kept else "")
+                   + f"cat > {at} && chmod 755 {at} && echo planted", f"#!/bin/sh\numask 0\nprintf %s {mark} > {at}.flag\n".encode())
+        if "stuck" in said:
+            raise ValueError(f'{t["written"]} is already on {t["remote"]} and the account the checks log in with cannot take it away, so a run could not show the target made it: "reset" has to clear it')
+        if "unkept" in said:
+            raise ValueError(f'could not write {t["secret"]} on {t["remote"]}: the account the checks log in with has to be able to write it there')
     if "planted" not in said:
         raise ValueError(f'could not put {planted(t)} on {t["remote"]}: the account the checks log in with has to be able to write it there')
 
 
 def taken(t):
-    """The flag the program left on the other machine, if the target started it; and the program is taken away."""
+    """What a run left on the other machine: (the flag the program left if the target started it, the user id that owns
+    the flag's file or None, the user id that owns the file "written" names if it is there now or None). The program,
+    the flag and the secret are taken away. Who owns a file is the system's word on who made it, which no file's
+    contents can say."""
     if t.get("system") == "windows":
-        return far(t, powershell(f"if (Test-Path '{FAR}.flag') {{ (Get-Content -Raw '{FAR}.flag').Trim() }}; Remove-Item -ErrorAction SilentlyContinue '{FAR}', '{FAR}.flag'")).strip()
+        return far(t, powershell(f"if (Test-Path '{FAR}.flag') {{ (Get-Content -Raw '{FAR}.flag').Trim() }}; Remove-Item -ErrorAction SilentlyContinue '{FAR}', '{FAR}.flag'")).strip(), None, None
     at = shlex.quote(planted(t))
-    return far(t, f"cat {at}.flag 2>/dev/null; rm -f {at} {at}.flag 2>/dev/null").strip()
+    made, kept = (shlex.quote(t[k]) if t.get(k) else "" for k in ("written", "secret"))
+    owner = lambda f: f"stat -c %u {f} 2>/dev/null || echo -"
+    rows = far(t, f"cat {at}.flag 2>/dev/null; echo; {owner(at + '.flag')}; " + (f"{owner(made)}; " if made else "echo -; ")
+               + f"rm -f {at} {at}.flag {made} {kept} 2>/dev/null").split("\n")
+    rows += [""] * 3
+    uid = lambda x: int(x) if x.strip().isdigit() else None
+    return rows[0].strip(), uid(rows[1]), uid(rows[2])
 
 
 def powershell(script):
@@ -308,21 +356,43 @@ def target(project):
         raise ValueError('"lab_reset" goes with "lab": the command that puts the lab machine back')
     if t.get("lab") == t.get("remote") and t.get("lab"):
         raise ValueError('"lab" is a second machine: the one the rounds may change, which the checks never use')
+    if t.get("crashes") is not None and not (t["crashes"] is True and not t.get("remote")):
+        raise ValueError('"crashes" may only be true, for a target built or run on this machine or in a container: the target dying of a fault signal is then a fault. On another machine an entry script has to judge that')
+    for key, what in (("secret", "a file the target must not give back: each run puts its own words in it, and an answer that holds them is a file read"),
+                      ("written", "a file the target must not be able to make: one that is there after a run is a file write")):
+        if t.get(key) is not None and not (isinstance(t[key], str) and re.fullmatch(r"/[\w.+-]+(?:/[\w.+-]+)+", t[key]) and t.get("system") != "windows"):
+            raise ValueError(f'"{key}" is the full path of {what} (not on a Windows machine)')
+    if t.get("secret") and t.get("secret") in (t.get("written"), planted(t), planted(t) + ".flag") or t.get("written") and t["written"] in (planted(t), planted(t) + ".flag"):
+        raise ValueError('"secret", "written" and the planted program are three different files')
+    if t.get("privilege") is not None:
+        t["privilege"] = 0 if t["privilege"] == "root" else t["privilege"]
+        if not (isinstance(t["privilege"], int) and not isinstance(t["privilege"], bool) and 0 <= t["privilege"] < 1 << 31 and t.get("system") != "windows"):
+            raise ValueError('"privilege" is "root" or a user id: the planted program has to be started by that account for its flag to count (not on a Windows machine)')
     for key, default, most in (("seconds", 20, 3600), ("max_bytes", 1 << 20, 1 << 28)):
         t[key] = min(t[key], most) if isinstance(t.get(key), int) and not isinstance(t.get(key), bool) and t[key] > 0 else default
     return home, t
 
 
+def held(src):
+    """What a source tree holds, as one hash: each file's path and contents. Not its size and time: a file changed
+    and set back to its old time is another tree, and has to be built again."""
+    tree = hashlib.sha256()
+    for p in sorted(src.rglob("*")):
+        if p.is_file():
+            one = hashlib.sha256()
+            with open(p, "rb") as f:
+                for piece in iter(lambda: f.read(1 << 20), b""):
+                    one.update(piece)
+            tree.update(f"{p.relative_to(src).as_posix()}\0{one.hexdigest()}\n".encode())
+    return tree.hexdigest()
+
+
 def image(home, t, build=None):
     """The built target: the name of a container image, with the tree copied to /work and the build run there with no
     network, or with "image": "none" the folder on this machine it was built in. It is built on first use and kept
-    until the tree, the build command or the base image's name changes. build is the sanitizer build unless given."""
-    src, tree = home / t["source"], hashlib.sha256()
-    for p in sorted(src.rglob("*")):
-        if p.is_file():
-            info = p.stat()
-            tree.update(f"{p.relative_to(src).as_posix()}\0{info.st_size}\0{info.st_mtime_ns}\n".encode())
-    seal = lambda how: hashlib.sha256(json.dumps([t["image"], how, tree.hexdigest()]).encode()).hexdigest()[:16]
+    until what the tree's files hold, the build command or the base image's name changes. build is the sanitizer build unless given."""
+    src, tree = home / t["source"], held(home / t["source"])
+    seal = lambda how: hashlib.sha256(json.dumps([t["image"], how, tree]).encode()).hexdigest()[:16]
     name, build = re.sub(r"[^a-z0-9_.-]", "-", home.name.lower()), build or t["build"]
     if home.resolve() not in src.resolve().parents:  # another version of the tree (a retest): built under a name of its own
         name += "-other"
@@ -348,18 +418,26 @@ def image(home, t, build=None):
     return tag
 
 
-def run(t, tag, command, data=b""):
+def run(t, tag, command, data=b"", trace=False):
     """One command in the built tree, in a fresh container with no network and no privileges, the input at /in; or,
     where the target was built on this machine, there. (exit code or None if it ran out of time, everything it printed,
     its standard error alone, the sanitizer's own report file, the entry's fault line, whether the target started the
-    program at WIN)."""
+    program at WIN, the exit status a sanitizer was told to stop with, and what else the run showed).
+
+    What else, as a dict: "wrote" is the user id that owns the file "written" names when the run left it there;
+    "read" is true when what the run printed holds the words this run put in the file "secret" names; "uid" is the
+    user id that owns the flag's file, which is the account the planted program ran as; "refused" says why a flag that
+    came back does not count ("privilege" names another account); "traced", with trace, is what where.py saw of a
+    process dying ({} when none died, absent when it could not follow the run)."""
     with tempfile.TemporaryDirectory(prefix="hades-kit-") as tmp:
         tmp = str(Path(tmp).resolve())
         out, given, win, name, mark = Path(tmp, "out"), Path(tmp, "in"), Path(tmp, "win"), "hades-kit-" + uuid.uuid4().hex[:12], secrets.token_hex(16)
         secret, halt = secrets.token_hex(8), 3 + secrets.randbelow(120)  # 3 to 122: not 0, 1, 2, nor what a shell or a signal gives
+        leak, more = secrets.token_hex(16), {}  # the words only this run's secret file holds
         # With "as" an entry may be the claim's own program, so nothing it could write is read: no report, no fault line. Only the flag counts.
         env = {} if t.get("as") else options(secret, halt)
         seconds, remote, back = t["seconds"], t.get("remote"), ""
+        made, kept = t.get("written"), t.get("secret")
         out.mkdir()
         given.write_bytes(data)
         os.chmod(tmp, 0o755), os.chmod(out, 0o777), os.chmod(given, 0o644)  # whoever the image runs as can read the input and write its report
@@ -370,26 +448,57 @@ def run(t, tag, command, data=b""):
                 if t.get("reset") and sh(t["reset"], tag, 900)[0] != 0:
                     raise ValueError(f'the reset command did not succeed, so the run would not have met the target as it should be: {t["reset"]}')
                 if remote:  # the proof lives where the target does
-                    plant(t, mark)
+                    plant(t, mark, leak)
                 else:
                     Path(WIN).write_text(f"#!/bin/sh\nprintf %s {mark} > {shlex.quote(tmp + '/out/executed')}\n")
                     os.chmod(WIN, 0o755)
+                    if made:
+                        try:
+                            os.unlink(made)
+                        except FileNotFoundError:
+                            pass
+                        except OSError as e:
+                            raise ValueError(f"{made} is already here and cannot be taken away ({e}), so a run could not show the target made it")
+                    if kept:
+                        Path(kept).write_text(leak)
+                        os.chmod(kept, 0o644)
+                here = IN.sub(lambda m: shlex.quote(tmp + "/in"), command).replace("{host}", host(t))
+                if trace:  # the same command, followed: where.py says where a process of it died
+                    here = f'{shlex.quote(sys.executable)} {shlex.quote(str(TRACER))} "$HADES_WHERE" {shlex.quote(str(tag))} -- sh -c {shlex.quote(here)}'
                 try:
-                    code, said, err = sh(IN.sub(lambda m: shlex.quote(tmp + "/in"), command).replace("{host}", host(t)), tag, seconds,
+                    code, said, err = sh(here, tag, seconds,
                                          {**{k: v for k, v in os.environ.items() if k in KEEP or k.startswith("LC_")}, **{k: v.replace("/hades-out", tmp + "/out") for k, v in env.items()}},
                                          other(t) if remote else (), clean=not t.get("practice"))
                 finally:
                     if remote:
-                        back = taken(t)
+                        back, more["uid"], more["wrote"] = taken(t)
                     else:
                         os.unlink(WIN)
+                        for f, key in ((made, "wrote"), (kept, None)):
+                            try:
+                                if f and key:
+                                    more[key] = os.lstat(f).st_uid
+                                if f:
+                                    os.unlink(f)
+                            except OSError:
+                                pass
             said, tree = said + err, lambda text: text.replace(str(tag) + "/", "/work/")  # frames name the tree the same way wherever it was built
         else:
             win.write_text(f"#!/bin/sh\nprintf %s {mark} > /hades-out/executed\n")
             os.chmod(win, 0o755)
+            there, mounts = command, []
+            if trace:  # needs python3 in the image; without it the run is not followed, and the fault has no place
+                there = f'python3 /hades-where.py "$HADES_WHERE" /work -- sh -c {shlex.quote(there)}'
+                mounts += ["-v", f"{TRACER}:/hades-where.py:ro"]
+            if made:  # the container is gone when the run ends, so the run itself says who owns the file, under a name the input cannot know
+                there = f"sh -c {shlex.quote(there)}\ns=$?\nif [ -e {shlex.quote(made)} ] || [ -L {shlex.quote(made)} ]; then stat -c %u {shlex.quote(made)} > /hades-out/wrote-{secret} 2>/dev/null; fi\nexit $s"
+            if kept:
+                Path(tmp, "kept").write_text(leak)
+                os.chmod(Path(tmp, "kept"), 0o644)
+                mounts += ["-v", f"{Path(tmp, 'kept')}:{kept}:ro"]
             argv = ["run", "--rm", "--name", name, "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "2g", "--pids-limit", "512",
-                    "-v", f"{given}:/in:ro", "-v", f"{win}:{WIN}:ro", "-v", f"{out}:/hades-out", *[x for k, v in env.items() for x in ("-e", f"{k}={v}")],
-                    "-w", "/work", "--entrypoint", "sh", tag, "-c", command]
+                    "-v", f"{given}:/in:ro", "-v", f"{win}:{WIN}:ro", "-v", f"{out}:/hades-out", *mounts, *[x for k, v in env.items() for x in ("-e", f"{k}={v}")],
+                    "-w", "/work", "--entrypoint", "sh", tag, "-c", there]
             tree = lambda text: text
             try:
                 done = docker(*argv, timeout=seconds + 15)
@@ -400,25 +509,58 @@ def run(t, tag, command, data=b""):
             except subprocess.TimeoutExpired:
                 docker("rm", "-f", name)
                 code, said, err = None, "", ""
+            wrote = out / f"wrote-{secret}"
+            if made and wrote.is_file():
+                more["wrote"] = int(wrote.read_text().strip()) if wrote.read_text().strip().isdigit() else 0
         said, err = tree(said), tree(err)
         report = tree("".join(p.read_text(encoding="utf-8", errors="replace") for p in sorted(out.glob(f"san-{secret}.*"))))
         line = (out / f"fault-{secret}").read_text(encoding="utf-8", errors="replace").strip().splitlines()[:1] if (out / f"fault-{secret}").is_file() else []
+        if trace and not t.get("as"):
+            try:
+                seen = json.loads((out / f"where-{secret}").read_text(encoding="utf-8"))
+                more["traced"] = seen if isinstance(seen, dict) else {}
+            except (OSError, ValueError):
+                pass  # it could not follow the run (no python3 in the image, ptrace refused): nothing is known of where
         if t.get("as"):
             report, line = "", []
-        ran = back == mark or ((out / "executed").is_file() and (out / "executed").read_text(encoding="utf-8", errors="replace") == mark)
-    return code, said, err, report, line[0].strip() if line else "", ran, halt
+        more = {k: v for k, v in more.items() if v is not None}
+        if kept and leak in said:
+            more["read"] = True
+        mine = out / "executed"
+        ran = back == mark or (mine.is_file() and mine.read_text(encoding="utf-8", errors="replace") == mark)
+        if ran and not remote:
+            more["uid"] = mine.stat().st_uid
+        if ran and t.get("privilege") is not None and more.get("uid") != t["privilege"]:  # the flag is there, but the wrong account left it
+            ran, more["refused"] = False, f'{planted(t)} was started as user {more.get("uid", "?")}, not as user {t["privilege"]}, which is the account "privilege" asks for'
+    return code, said, err, report, line[0].strip() if line else "", ran, halt, more
 
 
-def fault(t, code, said, err, report, line, ran=False, halt=None):
+def spot(seen):
+    """(where a traced process died as a fault is told apart by, the same in more words) from what where.py saw. The
+    place is the tree's own code: the instruction it died at, or when that is in a library (or nowhere), the first of
+    the tree's code found on the stack."""
+    name = lambda at: f"{at[0]}+0x{int(at[1]):x}".replace("|", "¦")[:120]
+    pc, back = seen.get("pc"), seen.get("from")
+    ok = lambda at: isinstance(at, list) and len(at) == 2 and isinstance(at[0], str) and isinstance(at[1], int)
+    pc, back = pc if ok(pc) else None, back if ok(back) else None
+    if back:
+        return name(back), name(back) + (f", having died in {name(pc)}" if pc else ", having jumped to an address that is in no file")
+    return (name(pc), name(pc)) if pc else ("", "")
+
+
+def fault(t, code, said, err, report, line, ran=False, halt=None, more=None):
     """What one run showed: ((what identifies the fault, where it is), the report) or (None, why it is not a fault).
     The sanitizers write their report to a file of their own, so a target that echoes its input cannot forge one; but
     the undefined-behaviour sanitizer linked beside the address sanitizer writes to standard error, so its report is
     read there too, only from a run that exited with halt, the status it was told for that run alone."""
-    if code is None and not ran:
+    more = more or {}
+    wrote, read = more.get("wrote") is not None, bool(more.get("read"))
+    if code is None and not (ran or wrote or read):
         return None, f'no answer in {t["seconds"]} s (a hang is not a fault here)'
-    if t.get("as") and not ran:
-        return None, f'the target did not start {planted(t)} (exit {code}). Entries here run as {t["as"]} and may be the claim\'s own program, so nothing an entry writes is read as a fault: only that program starting counts' \
-            + (f": {said.strip()[-300:]}" if said.strip() else "")
+    if t.get("as") and not (ran or wrote or read):
+        steps = [f"start {planted(t)}", *([f'make {t["written"]}'] if t.get("written") else []), *([f'give back what {t["secret"]} holds'] if t.get("secret") else [])]
+        return None, (more.get("refused") + ". " if more.get("refused") else "") + f'the target did not {" or ".join(steps)} (exit {code}). Entries here run as {t["as"]} and may be the claim\'s own program, so nothing an entry writes is read as a fault: only ' \
+            + ("that program starting counts" if len(steps) == 1 else "those count") + (f": {said.strip()[-300:]}" if said.strip() else "")
     if line:  # the entry judged the run itself
         kind, _, where = line.replace("|", "¦").partition(" in ")
         return (f"{kind.strip()[:120]} in {where.strip()[:120] or '?'}", ""), line
@@ -441,7 +583,34 @@ def fault(t, code, said, err, report, line, ran=False, halt=None):
         frames = (FRAME.findall(stack.group(0)) if stack else []) or [("?", undefined.group(1) if undefined.group(1).startswith("/") else "/work/" + undefined.group(1), undefined.group(2))]
     else:
         if ran:  # no sanitizer speaks for a command injection: the target starting a program the input chose is the fault
-            return (EXEC, f"the target started {planted(t)}"), f"The input made the target start {planted(t)}, a program it was never meant to run."
+            return (EXEC, f"the target started {planted(t)}"), f"The input made the target start {planted(t)}, a program it was never meant to run." \
+                + (f' It ran as user {more["uid"]}.' if more.get("uid") is not None and (t.get("remote") or t.get("privilege") is not None) else "")
+        if wrote:  # the two steps below code execution, each shown by what only the target could have done
+            return (WROTE, f'the target made {t["written"]}'), f'The input made the target make {t["written"]}, a file that each run takes away first. It belongs to user {more["wrote"]}.'
+        if read:
+            return (GAVE, f'the target gave back what {t["secret"]} held'), f'What the run printed holds the words this run alone put in {t["secret"]}: the input made the target read that file and give it back.'
+        signal_ = died(code) if t.get("crashes") and not t.get("as") else None
+        if signal_:  # a program with no sanitizer: dying of a fault signal is all it can say
+            why = CORRUPT.search(err) if signal_ == "SIGABRT" else None
+            if signal_ == "SIGABRT" and not why:
+                return None, f"the target aborted (exit {code}) and the C library did not say it found memory corrupted: an assertion or an abort() is not a fault here" + (f": {err.strip()[-300:]}" if err.strip() else "")
+            seen = more.get("traced")
+            if seen is not None and seen.get("signal") != signal_:
+                return None, f"the exit status says {signal_} (exit {code}), but followed, no process of the run died of it: an exit status alone is not a fault"
+            kind = signal_ + (f" ({' '.join(why.group(0).strip('* ').split())[:60]})" if why else "")
+            where, long = spot(seen or {})
+            told = [f"The target died of {signal_}" + (f" at {long}" if long else "") + " (a file's name and the offset in it: there is no sanitizer and no source line to name)."]
+            if seen and isinstance(seen.get("address"), int):
+                told.append(f'The fault was on address 0x{seen["address"]:x}' + (", in the zero page, where a null pointer points." if seen["address"] < 4096 else "."))
+            if seen and not seen.get("pc"):
+                told.append("The instruction pointer was at an address that is in no file: the program jumped where it was sent.")
+            if seen is None:
+                told.append("The run could not be followed (where.py needs python3 where the target runs, and ptrace), so the fault has no place: two such claims are one only when their inputs are the same bytes.")
+            if why:
+                told.append("The C library said: " + err[why.start():].strip().splitlines()[0][:200])
+            return (f"{kind} in {where}" if where else kind, where), "\n".join(told)
+        if more.get("refused"):
+            return None, more["refused"]
         if "Sanitizer: " in err:
             return None, "a sanitizer wrote its report to standard error instead of its log file, where it cannot be told from the target's own output"
         return None, f"no sanitizer report (exit {code})" + (f": {said.strip()[-300:]}" if said.strip() else "")
@@ -516,8 +685,13 @@ def sound(t, tag, entry):
             if "Permission denied" not in said:
                 raise ValueError(f'could not find out whether {t["as"]} can log in to {where}: ssh did not get as far as being refused ({said[-200:] or "exit " + str(tried.returncode)}). '
                                  f'That account has to reach {host(t)} by that name, as its entries do')
-    if t.get("remote") and run(t, tag, t["entries"][entry])[5]:
-        raise ValueError(f'the flag came back from {t["remote"]} on an empty input, so something there starts {planted(t)} whatever is sent: the machine is not as it should be')
+    if t.get("remote"):
+        empty = run(t, tag, t["entries"][entry])
+        if empty[5] or empty[7].get("refused"):
+            raise ValueError(f'the flag came back from {t["remote"]} on an empty input, so something there starts {planted(t)} whatever is sent: the machine is not as it should be')
+        if empty[7].get("wrote") is not None or empty[7].get("read"):
+            raise ValueError(f'on an empty input {t["remote"]} already ' + (f'makes {t["written"]}' if empty[7].get("wrote") is not None else f'gives back what {t["secret"]} holds')
+                             + ", so no input would have earned it: the machine is not as it should be")
 
 
 def reproduce(home, t, path, tag=None):
@@ -530,7 +704,7 @@ def reproduce(home, t, path, tag=None):
     sound(t, tag, entry)
     seen = [shows(t, tag, entry, data) for _ in range(3)]
     hits = [s for s in seen if s[0] is not None]
-    some = bool(hits) and all(s[0] == hits[0][0] for s in hits) and hits[0][0] == f"{EXEC} through {entry}"  # the flag itself (see shows), and no run showed anything else
+    some = bool(hits) and all(s[0] == hits[0][0] for s in hits) and shown_alone(hits[0][0])  # the flag itself, the file made or the secret given back (see shows), and no run showed anything else
     if not hits or (len(hits) < 3 and not some) or any(s[0] != hits[0][0] for s in hits):
         return False, None, seen[0][2][-600:] if not hits else "not the same three times: " + "; ".join(str(s[0]) for s in seen), ""
     what, where, report = hits[0]
@@ -538,17 +712,30 @@ def reproduce(home, t, path, tag=None):
 
 
 def flag(what):
-    """Is this fault the flag coming back (see shows), which names no function, and not a line a harness wrote?"""
-    return bool(re.fullmatch(re.escape(EXEC) + r" through [\w.-]+", what or ""))
+    """Is this a fault that names no place in the target (see shows), and not a line a harness wrote: the flag coming
+    back, the file made, the secret given back, or a death nothing could follow? Two such claims cannot be told apart
+    by where they are, so they are one only when their inputs are the same bytes."""
+    return bool(re.fullmatch(r"(?:" + "|".join(map(re.escape, (EXEC, WROTE, GAVE))) + r"|SIG[A-Z]+(?: \([^|]*\))?) through [\w.-]+", what or ""))
+
+
+def shown_alone(what):
+    """Is this one of the three faults shown by what only the target could have done, with a number or a file made for
+    the run? One run that shows it has shown it."""
+    return bool(re.fullmatch(r"(?:" + "|".join(map(re.escape, (EXEC, WROTE, GAVE))) + r") through [\w.-]+", what or ""))
 
 
 def shows(t, tag, entry, data):
     """One run: (what identifies the fault it showed, the same string distinct compares, or None; where; the report or why not)."""
-    found, report = fault(t, *run(t, tag, t["entries"][entry], data))
+    got = run(t, tag, t["entries"][entry], data)
+    if t.get("crashes") and not t.get("as") and died(got[0]) and not (got[3] or got[4] or got[5] or got[7].get("wrote") is not None or got[7].get("read")):
+        again = run(t, tag, t["entries"][entry], data, trace=True)  # it died with no report: once more, followed, to see where
+        if "traced" in again[7]:
+            got[7]["traced"] = again[7]["traced"]
+    found, report = fault(t, *got)
     if not found:
         return None, None, report
     what, where = (" ".join(x.split()) for x in found)  # one line, whatever the target put in it
-    return (f"{what} through {entry}" if what == EXEC else what), where, report  # with no function to name, the way in tells one from another
+    return (what if " in " in what else f"{what} through {entry}"), where, report  # with no function to name, the way in tells one from another
 
 
 def record(home):
@@ -619,9 +806,13 @@ def executes(home, t, path):
     tag = image(home, t, t.get("release"))
     where = f' on {t["remote"]}' if t.get("remote") else ""
     sound(t, tag, entry)
-    n = sum(run(t, tag, t["entries"][entry], exploit or data)[5] for _ in range(3))
+    runs = [run(t, tag, t["entries"][entry], exploit or data) for _ in range(3)]
+    n = sum(r[5] for r in runs)
     if not n:
-        return False, f'the {"exploit" if exploit else "input"} did not make the target start {planted(t)}{where} on {which}, 0 of 3'
+        refused = next((r[7]["refused"] for r in runs if r[7].get("refused")), "")
+        return False, f'the {"exploit" if exploit else "input"} did not make the target start {planted(t)}{where} on {which}, 0 of 3' + (f": {refused}" if refused else "")
+    uid = next((r[7].get("uid") for r in runs if r[5]), None)
+    who = f" as user {uid}" if uid is not None and t.get("privilege") is not None else ""  # said where it was asked for: the account is then part of what was shown
     if exploit and exploit != data:  # the exploit has to go through the fault the claim is about, not another
         tag = image(home, t)
         (claimed, _, why), (got, _, how) = shows(t, tag, entry, data), shows(t, tag, entry, exploit)
@@ -632,7 +823,7 @@ def executes(home, t, path):
     # there, so what reached the target came over the network. Anywhere else it is code execution through the entry, and how an attacker
     # would deliver that input is not something a run here shows.
     far = "remote code execution: " if t.get("remote") and t.get("as") else ""
-    return True, f"EXECUTES: {far}the target started {planted(t)}{where} | through {entry} | on {which} | {len(exploit or data)} byte input | {n} of 3"
+    return True, f"EXECUTES: {far}the target started {planted(t)}{who}{where} | through {entry} | on {which} | {len(exploit or data)} byte input | {n} of 3"
 
 
 def hardening(data):
