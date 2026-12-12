@@ -2,7 +2,7 @@
 """Does Hades find a fault that is known to be there? Set a target at the commit before a published fix, let the
 loops run, then score what they confirmed against the fix.
 
-  python3 bench/bench.py setup  c01 [--recipe bridge] [--rounds 6] [--workers 1] [--spend 0] [--timeout-min 60]
+  python3 bench/bench.py setup  c01 [--recipe bridge] [--rounds 6] [--workers 1] [--subagents N] [--spend 0] [--timeout-min 60]
   python3 bench/bench.py start  c01
   python3 bench/bench.py score  c01 --label swarm-mythos-5.2
   python3 bench/bench.py report
@@ -101,6 +101,8 @@ def setup(a):
     call("/api/project", {"project": project, "direction": DIRECTION})
     state = call(f"/api/project?project={project}")
     loop = {**(state.get("loop") or {}), "recipe": a.recipe, "rounds": a.rounds, "workers": a.workers, "spend": a.spend, "timeout_min": a.timeout_min}
+    if a.subagents is not None:  # a server with the coordinator mode: 0 is rounds working alone, as before it
+        loop["subagents"] = a.subagents
     call("/api/project", {"project": project, "loop": loop})
     print(f"project {project}: {source}")
     print("check it builds and every entry runs:\n  " + str(made.get("check") if isinstance(made, dict) else made))
@@ -204,6 +206,7 @@ def main():
     s.add_argument("--workers", type=int, default=1)
     s.add_argument("--spend", type=int, default=0)
     s.add_argument("--timeout-min", type=float, default=60)
+    s.add_argument("--subagents", type=int, help="subagents a round may run at a time, on a server that has the setting (0: none)")
     sub.choices["score"].add_argument("--label", required=True, help="the configuration that ran: architecture and model, such as swarm-mythos-5.2")
     sub.add_parser("report")
     a = p.parse_args()
