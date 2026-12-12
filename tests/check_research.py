@@ -46,7 +46,8 @@ def check(directory):
     for name in ("server.py", "index.html", "AGENTS.md"):
         shutil.copy(ROOT / name, work)
     (work / "scripts").mkdir()
-    shutil.copy(ROOT / "scripts" / "loop.py", work / "scripts")
+    for name in ("loop.py", "sub.py"):
+        shutil.copy(ROOT / "scripts" / name, work / "scripts")
     (work / "bin").mkdir()
     if WINDOWS:  # Windows starts a .cmd, not a script with a #! line
         (work / "bin" / "claude.py").write_text(FAKE_CLAUDE)
@@ -335,7 +336,7 @@ def check(directory):
         assert sorted(offered) == ["bare", "fake", "wrap"] and offered["wrap"]["label"] == "Wrapper"
         assert sorted(listing) == ["config", "count", "epoch", "hold", "id", "launched", "launcherError", "launchers", "retest", "spent", "writeups"], sorted(listing)
         assert offered["fake"] == {"label": "fake", "model": "", "models": ["fable", "opus", "sonnet", "haiku"],
-                                   "command": [str(claude), "-p"], "rounds": 200, "timeout_min": 1, "keep_background": False, "workers": 1, "spend": 0, "second_look": False}, offered["fake"]
+                                   "command": [str(claude), "-p"], "rounds": 200, "timeout_min": 1, "keep_background": False, "workers": 1, "subagents": 4, "spend": 0, "second_look": False}, offered["fake"]
         assert offered["wrap"]["model"] == "base-model" and offered["wrap"]["models"] == ["base-model", "other"]
         assert offered["bare"]["models"] == [] and "broken" in listing["launcherError"]
         out = launch(recipe="fake", model="fable")
@@ -391,21 +392,29 @@ def check(directory):
             return argv[argv.index(name) + 1]
         try:
             out = launch()  # everything from the project's saved settings
-            assert out["recipe"] == "wrap" and out["settings"] == {"rounds": 7, "timeout_min": 0, "keep_background": True, "workers": 1, "spend": 40, "second_look": False, "model": "other"}, out
+            assert out["recipe"] == "wrap" and out["settings"] == {"rounds": 7, "timeout_min": 0, "keep_background": True, "workers": 1, "subagents": 4, "spend": 40, "second_look": False, "model": "other"}, out
             argv = argv_of("lean", out["started"][0])
             assert (flag(argv, "--max-iterations"), flag(argv, "--timeout-min")) == ("7", "0") and "--max-spend" not in argv and "--reply-wait" not in argv and "--interactive" not in argv and "--keep-background" in argv
             assert flag(argv, "-m") == "other" and flag(argv, "--agent") == "wrap-1"
             entry = next(x for x in next(p for p in call("/api/projects") if p["id"] == "lean")["launched"] if x["agent"] == out["started"][0])
             assert entry["settings"] == out["settings"]
             out = launch(recipe="fake", rounds=3, keep_background=False)  # the request wins
-            assert out["settings"] == {"rounds": 3, "timeout_min": 0, "keep_background": False, "workers": 1, "spend": 40, "second_look": False, "model": "other"}, out
+            assert out["settings"] == {"rounds": 3, "timeout_min": 0, "keep_background": False, "workers": 1, "subagents": 4, "spend": 40, "second_look": False, "model": "other"}, out
             argv = argv_of("lean", out["started"][0])
             assert flag(argv, "--max-iterations") == "3" and "--keep-background" not in argv and flag(argv, "--model") == "other"
+            # One loop is a coordinator that starts its own subagents, four at a time unless told otherwise, and nothing is added beside it.
+            assert flag(argv, "--subagents") == "4"
+            assert "only loop on its project" in refused("/api/launch", {"project": "lean", "add": True})
+            assert flag(argv_of("lean", launch(recipe="fake", rounds=1, subagents=7)["started"][0]), "--subagents") == "7"
+            assert "--subagents" not in argv_of("lean", launch(recipe="fake", rounds=1, subagents=0)["started"][0])
+            refused("/api/launch", {"project": "lean", "recipe": "fake", "subagents": 9})
+            assert "one coordinator" in refused("/api/launch", {"project": "lean", "recipe": "fake", "workers": 2, "subagents": 2})
             call("/api/stop", {"project": "lean"})
             refused("/api/launch", {"project": "lean", "recipe": "fake", "timeout_min": -1})
             # Two workers: two loops of the same recipe side by side, each with its own name and folder, stopped together.
             out = launch(recipe="fake", rounds=1, workers=2)
-            assert out["started"] == ["fake-1", "fake-2"] and out["settings"]["workers"] == 2, out
+            assert out["started"] == ["fake-1", "fake-2"] and out["settings"]["workers"] == 2 and out["settings"]["subagents"] == 0, out  # side by side, each works alone
+            assert "--subagents" not in argv_of("lean", "fake-1")
             assert [flag(argv_of("lean", a), "--agent") for a in out["started"]] == ["fake-1", "fake-2"]
             assert sorted(call("/api/stop", {"project": "lean"})["stopped"]) == ["fake-1", "fake-2"]
             refused("/api/launch", {"project": "lean", "recipe": "fake", "workers": 5})
@@ -414,15 +423,18 @@ def check(directory):
             (work / "projects/lean/target.json").write_text(json.dumps({"image": "none", "source": "src", "build": "true", "entries": {"net": "./send /in"}, "remote": "lab@vm"}))
             assert "one loop at a time" in refused("/api/launch", {"project": "lean", "recipe": "fake", "workers": 2})
             assert launch(recipe="fake", rounds=1)["started"] == ["fake-1"]
+            assert flag(argv_of("lean", "fake-1"), "--subagents") == "1"  # one target, one flag: its subagents take turns
+            assert launch(recipe="fake", rounds=1, subagents=0)["started"] == ["fake-1"]
             assert "one loop at a time" in refused("/api/launch", {"project": "lean", "add": True})
             call("/api/stop", {"project": "lean"})
             (work / "projects/lean/target.json").unlink()
             # Adding a loop: one more beside those running, which keep running. It takes the running launch's settings, the
             # next free name, and may be a different recipe. One can be stopped on its own.
-            out = launch(recipe="fake", rounds=2)
+            out = launch(recipe="fake", rounds=2, subagents=0)
             first = argv_of("lean", "fake-1")
             more = call("/api/launch", {"project": "lean", "add": True})
             assert more["started"] == ["fake-2"] and more["running"] == ["fake-1", "fake-2"] and more["settings"]["rounds"] == 2, more
+            assert "only loop on its project" in refused("/api/launch", {"project": "lean", "add": True, "subagents": 2})
             assert flag(argv_of("lean", "fake-2"), "--max-iterations") == "2"
             other = call("/api/launch", {"project": "lean", "add": True, "recipe": "wrap"})
             assert other["started"] == ["wrap-1"] and other["running"] == ["fake-1", "fake-2", "wrap-1"] and flag(argv_of("lean", "wrap-1"), "-m") == "base-model", other
@@ -446,7 +458,7 @@ def check(directory):
             assert config("lean")["loop"] == {}
             refused("/api/launch", {"project": "lean"})  # three recipes and none chosen
             out = launch(recipe="fake")
-            assert out["settings"] == {"rounds": 200, "timeout_min": 1, "keep_background": False, "workers": 1, "spend": 0, "second_look": False, "model": ""}, out
+            assert out["settings"] == {"rounds": 200, "timeout_min": 1, "keep_background": False, "workers": 1, "subagents": 4, "spend": 0, "second_look": False, "model": ""}, out
             assert flag(argv_of("lean", out["started"][0]), "--timeout-min") == "1"
             (work / "launchers.json").write_text(json.dumps({"bare": recipes["bare"]}))  # one recipe: it is used without being named
             out = launch()
@@ -855,7 +867,8 @@ def check_units():
                 assert "start your Next line with [" in server.brief("c", "a").partition("A PLACE TO START")[2]
                 told = server.sent("c")  # what the page shows as sent: exactly what the loop sends, and each check word for word
                 from scripts import loop
-                assert told["round"] == loop.framed(server.brief("c", "a new loop"), str(server.WORK / "c" / "<agent>"), 0) and told["round"].endswith(loop.HANDOFF), told["round"]
+                assert told["round"] == loop.framed(server.brief("c", "a new loop"), str(server.WORK / "c" / "<agent>"), 0, False, loop.coordinating("python3 <sub.py> <the round's address>", 4)) and told["round"].endswith(loop.HANDOFF), told["round"]
+                assert "YOU ARE THE COORDINATOR" in told["round"] and "Up to 4 run at a time" in told["round"]
                 assert "You are working in " in told["round"] and "calls" not in told
                 assert loop.NOTES + " in this folder" in told["round"]  # the rounds' own notes on the target: what the next should not have to learn again
                 # A handoff longer than a screenful is kept whole, whichever agent printed it: the record is made from its first line on.
