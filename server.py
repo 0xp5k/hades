@@ -544,13 +544,28 @@ def from_handoff(project, note):
             named_artifact, worth = CHECK_TAG.search(line), SCORE_TAG.search(line)
             line = SCORE_TAG.sub("", CHECK_TAG.sub("", line)).strip()
             artifact = {"artifact": named_artifact.group(1).strip()} if label == "results" and named_artifact and named_artifact.group(1).strip() else {}
+            if artifact and where:  # "omp-3/x.json", written from inside omp-3: the file is x.json there. Four real claims in one run were refused for this
+                folder, given = Path(moved(where["folder"])), artifact["artifact"].replace("\\", "/")
+                if not os.path.isabs(given) and given.startswith(folder.name + "/") and not (folder / given).exists() and (folder / given[len(folder.name) + 1:]).is_file():
+                    artifact = {"artifact": given[len(folder.name) + 1:]}
             text = line[:400]
             if not text:
                 continue
             extra = {"score": min(4, int(worth.group(1)))} if worth and label == "leads" else {}  # 5 is the person's to give
             # A line that starts with a waiting thread's id, as [id], settles that thread in place, so it leaves the work
             # list: a result makes it a claim, a ruled-out line closes it with the reason. An id elsewhere in the line is prose.
-            first = re.match(r"\s*\[([\w.-]+)\]\s*:?\s*", text) if label != "leads" else None
+            first = re.match(r"\s*\[([\w.-]+)\]\s*:?\s*", text)
+            if label == "leads":
+                # A Leads line that starts with a queued lead's id says how much that lead is worth, and where to begin on it. It is the
+                # same lead, not a new one: in the first real runs 17 of 55 leads that rounds wrote restated one already queued.
+                again = waiting.get(first.group(1)) if first else None
+                if again and again.get("status") == "open" and again["lead"]:
+                    said = text[first.end():].strip()
+                    if extra or said:
+                        ingest({"project": project, "type": "research", "id": again["id"], "text": again.get("text", ""), "agent": agent, "status": "open", **extra,
+                                **({"next": said[:2000]} if said and plain(said) != plain(again.get("next") or "") else {})})
+                    continue
+                first = None
             base = further.get(first.group(1)) if first and label == "results" and first.group(1) not in waiting else None
             if base:
                 said = text[first.end():].strip() or text
@@ -740,6 +755,7 @@ THREAD_KEYS = ("ts", "agent", "source", "text", "status", "body", "conditions", 
 VERDICT_KEYS = ("verdict", "detail", "checked", "digest", "fp", "ts")
 MARK_KEYS = ("priority", "status", "score")
 STARTED = re.compile(r"(?:Round|Iteration) \d+ started")
+SWEEP = re.compile(r"^\S+: [\d,]+ lines$")  # a lead the sweep queued: one of the target's own files
 SUB_STARTED = re.compile(r"Subagent \S+ started")  # a coordinator's subagent: a model round like any other, started inside a round
 
 
@@ -749,7 +765,7 @@ def research(project, query=""):
     "state", "at", and each check's verdict in "checks") and as work ("lead", "attempts", "budget", "stalled")."""
     cfg = config(check_name(project))
     gates = sealed(project, cfg)
-    nodes, attempts = {}, {}
+    nodes, attempts, refunded = {}, {}, set()
     for i, e in enumerate(load(project)):
         if e["type"] == "activity" and isinstance(e.get("data"), dict) and isinstance(e["data"].get("frame"), str) and (STARTED.match(e.get("text") or "") or SUB_STARTED.match(e.get("text") or "")):
             # A round is spent on its lead ("frame" in the round's data on disk) when it starts, so one that crashes, times out or prints nothing still counts.
@@ -757,9 +773,13 @@ def research(project, query=""):
             attempts[e["data"]["frame"]] = attempts.get(e["data"]["frame"], 0) + 1
         if e["type"] == "note" and isinstance(e.get("data"), dict) and isinstance(e["data"].get("frame"), str):
             # The lead was offered, not assigned. A round whose handoff never names it went somewhere else, so it is not spent.
+            # That is given back once. A lead declined a second time is counted, or it sits at the head of the queue for good: in the
+            # first real runs three such leads took seven offers between them. A round that left no handoff at all (it printed
+            # nothing a note could be read from) did not work the lead either, and one such round had used up a whole file's only round.
             offered, said = e["data"]["frame"], e.get("body") or ""
-            if HANDOFF.search(said) and f"[{offered}]" not in said and attempts.get(offered):
+            if (not HANDOFF.search(said) or f"[{offered}]" not in said) and attempts.get(offered) and offered not in refunded:
                 attempts[offered] -= 1
+                refunded.add(offered)
         if e["type"] == "research" and e.get("id"):
             old = nodes.get(e["id"], {})
             update = {k: e[k] for k in THREAD_KEYS if k in e and k not in ("detail", "body")}  # what happened; the check's output and the reasoning stay where they are kept once
@@ -1517,7 +1537,11 @@ def set_target(data):
             *(["In an entry {host} is the machine's name: the target's when a check runs it" + (", the lab's when you do." if spec.get("lab") else ".")] if any("{host}" in v for v in entries.values()) else []),
             *([f'The checks run every entry as the account {spec["as"]}, which cannot log in to the target machine: what an entry runs gets there only through the target.'] if spec.get("as") else []),
             ("Built on this machine" if spec["image"] == "none" else f'Built in the {spec["image"]} container image') + f' with: `{spec["build"]}`'
-            + (f'; and as it ships with: `{spec["release"]}`' if spec.get("release") else "")])[:4000]
+            + (f'; and as it ships with: `{spec["release"]}`' if spec.get("release") else ""),
+            # Every loop of the first real runs built the target again for itself, three to five minutes each, and three invented a build of their own.
+            *([f'It is built already, both ways: `{sys.executable} {KIT / "vr.py"} build {PROJECTS / project}` names the two container images without building again '
+               "(the tree is at /work in each; run one with `docker run --rm --network none -v <your input>:/in:ro <image> sh -c '<the entry>'`). Try inputs there, not on a build of your own."]
+              if spec["image"] != "none" and not spec.get("remote") else [])])[:4000]
         if not str(cfg.get("goal") or "").strip():
             cfg["goal"] = "This target has faults that untrusted input can reach through its entries. Find the inputs, and take each as far as it goes: to code execution where it can be reached."
         if not str(cfg.get("rules") or "").strip():
@@ -1567,6 +1591,12 @@ def variants(project, claim):
     seen = SHOWN.search(rep.get("detail") or "") if n and n["bucket"] == "confirmed" and not n.get("further") and rep.get("live") else None
     # Code execution with no report names no place in the code to look beside. The lead names the claim and not the file, so rounds spent on it are not counted as work on the file the fault is in.
     if seen and not re.fullmatch(r".* through [\w.-]+", seen.group(1)):  # one that names a place: code execution, a file made or given back, a death nothing could follow, name none
+        # In the first real runs seven confirmed claims in one 236-line file queued seven of these, fourteen rounds' worth, and kept
+        # four loops running with nothing left to find. So: one for a function, whatever the kind of fault, and none for undefined
+        # behaviour alone (an overflowing int, a misaligned read), which says little about where memory is next mishandled.
+        function = seen.group(1).rpartition(" in ")[2]
+        if seen.group(1).startswith("undefined:") or any(x.get("text", "").startswith("The mistake behind [") and x["text"].endswith(f" in {function}), made again elsewhere in the target") for x in research(project)):
+            return
         add_leads({"project": project, "leads": [{"text": f"The mistake behind [{claim}] ({seen.group(1)}), made again elsewhere in the target", "score": 2}]})
 
 
@@ -2020,6 +2050,16 @@ def plan(project, agent, hold=False):
     free = [n for n in line if n["id"] not in busy]  # the round chooses where to go; a free lead is offered as a place to start, and binds only when the person put it first
     others = working(project) - {agent}  # a second look is worth most from another loop, which may be another model: it is left for one when one is running
     offered = next((n for n in free if not (others and doubter(n) == agent)), None) or next(iter(free), None)
+    # The sweep is the target's own files, one lead each, and a round's own leads outrank every one of them. In the first real
+    # runs that ended the sweep after round one: of 100 files 96 were never offered, and the file with the known fault fell from
+    # 6th in the queue to 36th. So every other round of a loop is offered the best file nobody has looked at yet: one round
+    # follows the evidence, the next looks somewhere new (a fuzzer's schedule does the same with its seeds).
+    sweep = [n for n in free if SWEEP.match(n.get("text") or "") and n.get("origin") == "queue" and not n["attempts"]]
+    if offered and not offered["priority"] and sweep and offered not in sweep and len(notes) % 2 == 1:
+        offered = sweep[0]
+    # The sweep is queued by size, which says nothing about where input is parsed. The rounds can tell, and are asked to, once.
+    files = [n for n in line if SWEEP.match(n.get("text") or "") and n.get("origin") == "queue"]
+    rank = len(files) >= 8 and all(n.get("score") in (None, 1) for n in files) and sum(1 for e in events if e["type"] == "note") < 3
     if offered and hold:
         HELD[(project, offered["id"])] = (agent, time.time())
     # The closing note is the round's memory of its last round. On a different lead it would pull this round off its own.
@@ -2102,6 +2142,15 @@ def plan(project, agent, hold=False):
     later = [n for n in line if n is not offered and n["state"] != "failed"]
     out += ["", "ALSO QUEUED (other leads: take one if it is the better place to go; not to be proposed again as leads)", *map(title, later[:20]),
             *([f"  and {len(later) - 20} more"] if len(later) > 20 else [])] if later else []
+    untouched = [n for n in sweep if n is not offered and n not in later[:20]]
+    if rank:
+        out += ["", f"RANK THE FILES FIRST. The {len(files)} files below are queued in order of size, which says nothing about where untrusted input is parsed. "
+                "Before other work, read what the entries call and what parses the input's formats, then score the files on your Leads lines: a line that starts with "
+                "a queued lead's id re-scores that lead, like `[k6] [score: 4] decodes the container's blocks from the file`. Give 4 to the files that parse bytes "
+                "the input controls (ten at most), 3 to those close behind, and leave the rest unnamed. The queue follows the scores from the next round on.",
+                *[f'- [{n["id"]}] {n.get("text", "")[:120]}' for n in files[:100]]]
+    elif untouched:
+        out += ["", "FILES NOBODY HAS LOOKED AT YET (the best-scored first; a round's own leads do not replace these)", *map(title, untouched[:8]), *more(untouched, 8)]
     spent = [n for n in live if n["stalled"]]
     out += ["", "OUT OF ROUNDS (their rounds are spent, and they are still open)", *map(title, spent[:8]), *more(spent, 8)] if spent else []
     out += ["", "RULED OUT (each is one round's finding that an approach did not work, not proof that it cannot)", *ruled, *more(dead, 20)] if ruled else []
@@ -2283,6 +2332,13 @@ def over(project):
     the rounds already under way when it is reached)."""
     cost = spent(project)
     return f'reached the launch\'s spend limit of {cost["limit"]} model rounds' if cost["limit"] and (cost["launch"] or 0) >= cost["limit"] else None
+
+
+def left(project):
+    """How many more model rounds the launch running now may start, or None when it has no limit: what a coordinator
+    needs to know before it writes tasks for subagents that could never start."""
+    cost = spent(project)
+    return max(0, cost["limit"] - (cost["launch"] or 0)) if cost["limit"] else None
 
 
 def done(project):
@@ -2501,7 +2557,7 @@ class Handler(BaseHTTPRequestHandler):
                 events, after = load(check_name(arg("project"))), max(0, int(arg("after") or 0))
                 self.reply(200, {"events": events[after:after + 5000]})
             elif url.path == "/api/project":
-                self.reply(200, {**public_config(check_name(arg("project"))), "hold": hold(arg("project")), "over": over(arg("project")), "done": done(arg("project"))})
+                self.reply(200, {**public_config(check_name(arg("project"))), "hold": hold(arg("project")), "over": over(arg("project")), "left": left(arg("project")), "done": done(arg("project"))})
             elif url.path == "/api/status":
                 host = self.headers.get("Host", "")
                 base = "http://" + (host if re.fullmatch(r"[\w.\-\[\]:]{1,100}", host) else f"127.0.0.1:{PORT}")

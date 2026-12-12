@@ -167,15 +167,18 @@ def check(directory):
         out, events, note = ran("spend", subagents=1, spend=2)
         said = texts(events)
         assert [t for t in said if t.startswith("Subagent") and "started" in t] == ["Subagent s1 started (round 1)"], said
-        assert "looked at src/a.c" in note and note.count("not started: reached the launch's spend limit of 2 model rounds") == 2, note
+        assert "looked at src/a.c" in note and "not started: the launch's spend limit leaves no model round for it" in note, note  # refused when asked, not after it was told "started"
 
-        # 3. A subagent the coordinator stops ends; one still running when the coordinator's reply ends is stopped with the round.
-        began = time.time()
+        # 3. A subagent the coordinator stops ends. One still running when the coordinator's reply ends is given a little time
+        #    (in the first real runs a quarter of a coordinator's model rounds went to subagents ended unheard): its reply is
+        #    kept in its folder for the next round, and is in no record.
         out, events, note = ran("leftover", subagents=2)
         said = texts(events)
-        assert "Subagent s1 stopped: the round ended" in said and "Stopped: s2" in note and "Still running: s1" in note, (said, note)
-        assert time.time() - began < 45, "the round waited for a subagent it had left running"
-        assert not any("finished (exit 0)" in t for t in said if t.startswith("Subagent")), said
+        assert "Subagent s1 finished (exit 0)" in said and "Stopped: s2" in note and "Still running: s1" in note, (said, note)
+        assert "Subagent s1 stopped: the round ended" not in said, said
+        kept = list((work / "work" / "leftover").glob("*/sub/round-1/s1/REPLY.md"))
+        assert len(kept) == 1 and kept[0].read_text().strip(), kept
+        assert not list((work / "work" / "leftover").glob("*/sub/round-1/s2/REPLY.md"))  # stopped by the coordinator: it said nothing
 
         # 4. The way Hades ran before: loops side by side, each round working alone. Nothing about subagents reaches them.
         out, events, note = ran("alone", subagents=0, workers=2)

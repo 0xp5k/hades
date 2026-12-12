@@ -64,6 +64,8 @@ def main():
             how = "exit 0" if done["outcome"] == "0" else done["outcome"]
             print(f'== {done["id"]} finished ({done["minutes"]:g} min, {how}) ==\n{done["reply"] or "(it replied nothing)"}\n')
         waiting = ", ".join(f'{r["id"]} ({r["minutes"]:g} min)' if r["state"] == "running" else f'{r["id"]} (waiting its turn)' for r in said["running"])
+        if said.get("minutes_left") is not None:
+            print(f'The round has {max(0, said["minutes_left"]):g} minutes left.')
         print(f"Still running: {waiting}. Call wait again." if waiting else "None is running." if said["finished"] else "None is running, and every reply has been given: name one to see its reply again.")
     else:
         said = ask(address, {"do": "stop", "ids": rest}, 60)

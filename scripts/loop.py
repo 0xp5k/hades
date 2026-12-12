@@ -402,11 +402,11 @@ def lines(chunks):
         yield rest
 
 
-def run_harness(args, brief, timeout, env=None, keep=False, cwd=None, show=None, began=None, source="Captured at launch"):
+def run_harness(args, brief, timeout, env=None, keep=False, cwd=None, show=None, began=None, source="Captured at launch", extra=None):
     """Run one round. Shows the harness's output as it arrives and also returns it. Returns (exit code or reason, output).
     A subagent's run gives "show", which is handed its text instead of the terminal, and "began", which is handed its
     family, so that the round's end can end it."""
-    proc = start(args, env, cwd)
+    proc = start(args, {**os.environ, **extra} if extra and env is None else env, cwd)
     family = Family(proc)
     if began:
         began(family)
@@ -639,6 +639,15 @@ def over(query):
         return None
 
 
+def left(query):
+    """How many more model rounds the launch may start, or None when it has no limit or the server cannot say."""
+    try:
+        room = json.loads(call("/api/project?" + query)).get("left")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return room if isinstance(room, int) and not isinstance(room, bool) else None
+
+
 def run_checks(a, query, command):
     """Run the project's checks on what the round claimed. The server names, for each claim with an artifact, the next check
     it has not passed; passing one makes the next due, so ask again until nothing is. A command check passes on exit code
@@ -729,12 +738,18 @@ def framed(brief, cwd, timeout_min, keep=False, team=""):
 # the loop through sub.py, a small program it runs from its shell, so this works with any harness that has one.
 
 SUB = Path(__file__).with_name("sub.py")
+LINGER = 300  # seconds a subagent still running is given after its coordinator's reply has ended
+LATE = "REPLY.md"  # where such a subagent's reply is kept, in its own folder
 MOST_SUBS = 24  # in one round, however many run at a time: a round that starts more than this is not coordinating
 REPLY = 12000  # characters of a subagent's reply the coordinator is handed: the end of it, where the findings are
 
 
-def coordinating(command, most):
-    """What a coordinator is told about its subagents. "command" is how it reaches the loop, as it would type it."""
+def coordinating(command, most, left=None, minutes=0):
+    """What a coordinator is told about its subagents. "command" is how it reaches the loop, as it would type it. "left" is
+    how many model rounds the launch may still start (None: no limit), and "minutes" the round's own time limit."""
+    budget = ("" if left is None else
+              f"The launch may start {left} more model round{'' if left == 1 else 's'}, and each subagent is one: a start past that is refused. " if left > 0 else
+              "The launch has no model rounds left, so no subagent can start this round: work alone. ")
     return (f"YOU ARE THE COORDINATOR. Only you are in the loop: your handoff is all that is recorded of this round. You may hand work to subagents. "
             "Each is a fresh agent like you, in this folder, with no memory, that works on one task you write and replies to you alone.\n"
             f"  {command} start TASK_FILE ...   starts one for each file and prints its name (s1, s2, ...). "
@@ -746,8 +761,15 @@ def coordinating(command, most):
             "A subagent is told the target, the goal and the checks, and nothing else of this brief, so write each task to stand alone: where to look, "
             "what would settle it, what is already known. Each costs a model round. Use them where the work divides: several leads at the same time, "
             "a long dig that would fill your own context, a fresh attempt to break a claim before you make it. What one replies is its word and nothing more: "
-            "nothing of it is recorded or checked until you put it on your own Results, Ruled out or Leads lines, so run what it left before you claim it. "
-            "Any still running when your reply ends is stopped.\n")
+            "nothing of it is recorded or checked until you put it on your own Results, Ruled out or Leads lines, so run what it left before you claim it.\n"
+            # Each line below answers something the first real runs lost model rounds to.
+            + budget + "Give each subagent a different place: one queued lead each, named with --lead, and no two on the same file "
+            "unless a claim there already passed the checks. A lead is ruled out only by a subagent that reached the code it names: one that could not build "
+            "an input for it has settled nothing, and goes back on Leads.\n"
+            "Do not end your reply while a subagent is running: what it would have said is lost to this round. Call wait until none is"
+            + (f", and start nothing in the last ten minutes of your {minutes:g}" if minutes else "") + ". wait also says how long the round has left. "
+            "A subagent still running when your reply ends is given a few minutes to finish; its reply is then saved under sub/ for the next round to read, "
+            "and is recorded nowhere.\n")
 
 
 def sub_brief(name, n, task, context, cwd, minutes, lead=""):
@@ -805,7 +827,7 @@ class Subs:
         self.a, self.n, self.command, self.live, self.env = a, n, command, live, env
         self.deadline, self.context, self.query, self.lead = deadline, context, query, lead
         self.jobs, self.threads, self.changed, self.closed = {}, [], threading.Condition(), False
-        self.slots, self.key = threading.Semaphore(most), uuid.uuid4().hex[:20]
+        self.slots, self.key, self.ending = threading.Semaphore(most), uuid.uuid4().hex[:20], False
         subs = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -847,10 +869,17 @@ class Subs:
         if not isinstance(minutes, (int, float)) or isinstance(minutes, bool) or minutes < 0:
             raise ValueError("--minutes takes a number of minutes")
         with self.changed:
-            if self.closed:
+            if self.closed or self.ending:
                 raise ValueError("the round is over")
             if len(self.jobs) >= MOST_SUBS:
                 raise ValueError(f"this round has started {MOST_SUBS} subagents, the most one round may: work with what they found")
+            # Asked here, so that "started" is never said of one that cannot run. Those already waiting their turn are counted,
+            # because each will be a model round when it starts.
+            queued = sum(1 for j in self.jobs.values() if j["state"] == "waiting")
+            room = left(self.query)
+            if room is not None and room - queued <= 0:
+                raise ValueError("not started: the launch's spend limit leaves no model round for it"
+                                 + (f" ({queued} already waiting their turn will use what is left)" if queued and room > 0 else ""))
             job = {"id": f"s{len(self.jobs) + 1}", "task": task, "lead": lead, "minutes": minutes, "state": "waiting", "reply": "", "outcome": "",
                    "began": 0.0, "ended": 0.0, "family": None, "told": False, "stats": {}}
             self.jobs[job["id"]] = job
@@ -867,7 +896,7 @@ class Subs:
     def work(self, job):
         name = job["id"]
         with self.slots:
-            if self.closed or job["state"] == "done":  # stopped, or the round ended, while it waited its turn
+            if self.closed or self.ending or job["state"] == "done":  # stopped, or the round ended, while it waited its turn
                 return job["state"] == "done" or self.end(job, "not started: the round ended")
             why = over(self.query)
             if why:  # a subagent is a model round, and counts against the launch's limit like any other
@@ -919,7 +948,8 @@ class Subs:
                     break
                 self.changed.wait(min(1, max(0.05, until - time.time())))
             now = time.time()
-            return {"finished": [{"id": j["id"], "outcome": j["outcome"], "reply": j["reply"], "minutes": round((j["ended"] - j["began"]) / 60, 1) if j["began"] else 0} for j in fresh],
+            return {"minutes_left": round((self.deadline - now) / 60, 1) if self.deadline != float("inf") else None,
+                    "finished": [{"id": j["id"], "outcome": j["outcome"], "reply": j["reply"], "minutes": round((j["ended"] - j["began"]) / 60, 1) if j["began"] else 0} for j in fresh],
                     "running": [{"id": j["id"], "state": j["state"], "minutes": round((now - j["began"]) / 60, 1) if j["began"] else 0} for j in active]}
 
     def told(self, finished):
@@ -946,8 +976,27 @@ class Subs:
         return {"stopped": ended}
 
     def close(self):
-        """The round is over: end every subagent still running, and say what the round's subagents cost."""
+        """The round is over: end every subagent still running, and say what the round's subagents cost. One that is
+        running is first given a little time to finish, up to the round's own limit: in the first real runs a quarter of
+        a coordinator's model rounds went to subagents that were ended unheard when its reply ended. What such a one
+        replies is saved in its folder for the next round to read. It is recorded nowhere, as no subagent's reply is."""
         with self.changed:
+            self.ending = True  # nothing more starts
+            for job in self.jobs.values():
+                if job["state"] == "waiting":
+                    job.update(state="done", outcome="not started: the round ended", ended=time.time())
+            until = min(self.deadline, time.time() + LINGER)
+            while any(j["state"] == "running" for j in self.jobs.values()) and time.time() < until:
+                self.changed.wait(1)
+            for job in self.jobs.values():
+                if job["state"] == "done" and job["reply"] and not job["told"]:
+                    try:
+                        folder = Path("sub") / f"round-{self.n}" / job["id"]
+                        folder.mkdir(parents=True, exist_ok=True)
+                        (folder / LATE).write_text(job["reply"] + "\n", encoding="utf-8")
+                        job["told"] = True
+                    except OSError:
+                        pass
             self.closed = True
             self.changed.notify_all()
         end_all([j["family"] for j in self.jobs.values() if j["state"] == "running" and j["family"]])
@@ -1089,7 +1138,11 @@ def run_loop():
                 os.chmod(client, 0o644)
             subs = Subs(a, n, command, live, None, a.subagents, limit(a.timeout_min * 60), context, query, lead)
             reach = [sys.executable if os.name == "nt" else "python3", client, subs.url]
-            brief = framed(brief, os.getcwd(), a.timeout_min, a.keep_background, coordinating(subprocess.list2cmdline(reach) if os.name == "nt" else shlex.join(reach), a.subagents))
+            late = sorted(str(p) for p in Path("sub").glob(f"round-{n - 1}/*/{LATE}")) if n > 1 else []
+            brief = framed(brief, os.getcwd(), a.timeout_min, a.keep_background,
+                           coordinating(subprocess.list2cmdline(reach) if os.name == "nt" else shlex.join(reach), a.subagents, left(query), a.timeout_min)
+                           + ("Subagents of your last round replied after it had ended. Nothing of what they said is recorded; read it before you hand the same work out again: "
+                              + ", ".join(late) + "\n" if late else ""))
         else:
             brief = framed(brief, os.getcwd(), a.timeout_min, a.keep_background)
         ROUNDS.append(n)
