@@ -113,7 +113,7 @@ KINDS = ("heap-buffer-overflow", "stack-buffer-overflow", "global-buffer-overflo
          "heap-use-after-free", "stack-use-after-return", "stack-use-after-scope", "double-free", "attempting free", "attempting double-free",
          "alloc-dealloc-mismatch", "use-of-uninitialized-value", "SEGV", "stack-overflow", "negative-size-param", "memcpy-param-overlap",
          "strcpy-param-overlap", "bad-free", "BUS", "FPE", "ILL")
-FRAME = re.compile(r"^\s*#\d+ 0x[0-9a-f]+ in (.+?) (/\S+?):(\d+)(?::\d+)?[ \t]*$", re.M)  # the name may hold spaces: Parser::run(int, char const*)
+FRAME = re.compile(r"^\s*#\d+ 0x[0-9a-f]+ in (.+?) ([^\s(]\S*?):(\d+)(?::\d+)?[ \t]*$", re.M)  # the name may hold spaces: Parser::run(int, char const*)
 STACK = re.compile(r"(?:^[ \t]*#\d+ .*\n?)+", re.M)  # one stack of a report: its rows, one after another
 
 
@@ -370,6 +370,7 @@ def target(project):
             raise ValueError('"privilege" is "root" or a user id: the planted program has to be started by that account for its flag to count (not on a Windows machine)')
     for key, default, most in (("seconds", 20, 3600), ("max_bytes", 1 << 20, 1 << 28)):
         t[key] = min(t[key], most) if isinstance(t.get(key), int) and not isinstance(t.get(key), bool) and t[key] > 0 else default
+    t["tree"] = str(home / t["source"])  # where a frame's relative file name is looked for
     return home, t
 
 
@@ -614,6 +615,11 @@ def fault(t, code, said, err, report, line, ran=False, halt=None, more=None):
         if "Sanitizer: " in err:
             return None, "a sanitizer wrote its report to standard error instead of its log file, where it cannot be told from the target's own output"
         return None, f"no sanitizer report (exit {code})" + (f": {said.strip()[-300:]}" if said.strip() else "")
+    # gcc names a frame's file as the compiler was given it, so a build line with relative paths (make's usual way)
+    # prints "lib/parse.c:5" where another prints "/work/lib/parse.c:5". Such a name is the tree's only when that file
+    # is in the tree: a library built with debug information names its own files the same way ("../sysdeps/...").
+    held = lambda file: not file.startswith("/") and not posixpath.normpath(file).startswith("../") and t.get("tree") and (Path(t["tree"]) / posixpath.normpath(file)).is_file()
+    frames = [(fn, "/work/" + posixpath.normpath(file) if held(file) else file, n) for fn, file, n in frames]
     own = [(bare(fn), file[len("/work/"):], n) for fn, file, n in frames if file.startswith("/work/")]
     if not own:
         return None, f"{kind}, but no frame of it is in the source tree (the build needs -g, so that frames name its files)"

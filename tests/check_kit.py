@@ -72,6 +72,15 @@ def check_units():
     assert vr.fault(t, 1, "", "", in_harness, "") == (None, "heap-buffer-overflow, but in the harness (main in harness.c), not in the target's own code")
     assert "not a fault here" in vr.fault(t, 1, "", "", ASAN.replace("heap-buffer-overflow on address", "allocator is out of memory trying to allocate"), "")[1]
     assert "no frame of it is in the source tree" in vr.fault(t, 1, "", "", ASAN.replace("/work/", "/usr/src/"), "")[1]
+    # gcc names a frame's file as the build line gave it: a relative name is the tree's own when that file is in the tree, and nobody's otherwise.
+    with tempfile.TemporaryDirectory() as held:
+        (Path(held) / "lib").mkdir()
+        (Path(held) / "lib" / "parse.c").write_text("int length;\n")
+        relative = ASAN.replace("/work/", "")
+        assert vr.fault({**t, "tree": held}, 1, "", "", relative, "")[0] == ("heap-buffer-overflow in length", "lib/parse.c:5")
+        assert "no frame of it is in the source tree" in vr.fault({**t, "tree": held}, 1, "", "", relative.replace("lib/parse.c", "../lib/parse.c").replace("harness.c", "../harness.c"), "")[1]
+        assert "no frame of it is in the source tree" in vr.fault({**t, "tree": held}, 1, "", "", relative.replace("lib/parse.c", "lib/other.c").replace("harness.c", "gone.c"), "")[1]
+    assert "no frame of it is in the source tree" in vr.fault(t, 1, "", "", ASAN.replace("/work/", ""), "")[1]
     # Where the fault is comes from the stack of the bad access. Where the memory was allocated is another stack, further down the report,
     # and a fault whose own stack names nothing in the tree is not placed by it.
     elsewhere = ASAN.replace("/work/", "/usr/src/") + "\n0xffff8e7007b6 is located 0 bytes after 6-byte region\nallocated by thread T0 here:\n" \
