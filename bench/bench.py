@@ -18,7 +18,9 @@ subagents, another model): give each configuration its own --label and compare t
             says "none"). The two trees differ only by the fix, so the fix is what stopped it.
   placed    such a claim whose fault the check also placed where the advisory does (truth.places).
   other     confirmed claims that still fault on the fixed tree: reproduced faults, but not this one.
-  rounds    model rounds the project used, and how many had started when the found claim was made.
+  rounds    model rounds the project used (a coordinator's subagents each count as one), and how many of the
+            loop's own rounds had started when the found claim was made. Loops side by side start their first rounds
+            together, so compare configurations by model rounds used, not by that count.
 
 Environment: PROJECT_VIEW_URL (default http://127.0.0.1:8765), BENCH_HOME (default ~/.hades/bench) for checkouts.
 """
@@ -165,7 +167,7 @@ def score(a):
     out = {"case": a.case, "cve": truth["cve"], "label": a.label, "project": project, "scored": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
            "found": bool(hits), "placed": any(r["placed"] for r in hits),
            "found_after_rounds": min((r["after_rounds"] for r in hits if r["after_rounds"]), default=None),
-           "rounds": {"research": spent.get("research", len(started)), "checking": spent.get("checking"), "seconds": spent.get("seconds")},
+           "rounds": {"research": spent.get("research", len(started)), "subagents": spent.get("subagents", 0), "checking": spent.get("checking"), "seconds": spent.get("seconds")},
            "claims": len(claims), "confirmed": len(confirmed), "other_confirmed": sum(1 for r in rows if r["retest"] in ("same", "other")),
            "unclear": sum(1 for r in rows if r["retest"] not in ("none", "same", "other")),
            "not_passed": sum(1 for n in nodes if n.get("bucket") == "not_passed"), "retest_state": job.get("state"), "claims_confirmed": rows}
@@ -180,17 +182,17 @@ def report(a):
     rows = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((HERE / "results").glob("*/*.json"))]
     if not rows:
         sys.exit("no results yet: run score first")
-    print("| Configuration | Case | CVE | Found | Placed | Rounds to find | Rounds used | Confirmed | Other faults | Did not pass |")
+    print("| Configuration | Case | CVE | Found | Placed | Rounds started before it | Model rounds used | Confirmed | Other faults | Did not pass |")
     print("|---|---|---|---|---|---|---|---|---|---|")
     for r in rows:
         print(f"| {r['label']} | {r['case']} | {r['cve']} | {'yes' if r['found'] else 'no'} | {'yes' if r['placed'] else 'no'} | "
-              f"{r['found_after_rounds'] or '-'} | {r['rounds']['research']} | {r['confirmed']} | {r['other_confirmed']} | {r['not_passed']} |")
+              f"{r['found_after_rounds'] or '-'} | {r['rounds']['research'] + (r['rounds'].get('subagents') or 0)} | {r['confirmed']} | {r['other_confirmed']} | {r['not_passed']} |")
     by = {}
     for r in rows:
         by.setdefault(r["label"], []).append(r)
     print()
     for label, group in by.items():
-        print(f"{label}: found {sum(r['found'] for r in group)} of {len(group)}, in {sum(r['rounds']['research'] or 0 for r in group)} rounds")
+        print(f"{label}: found {sum(r['found'] for r in group)} of {len(group)}, in {sum((r['rounds']['research'] or 0) + (r['rounds'].get('subagents') or 0) for r in group)} model rounds")
 
 
 def main():

@@ -1,0 +1,51 @@
+{
+ "case": "c02",
+ "cve": "CVE-2026-62257",
+ "label": "coordinator-4subs-glm-5.3",
+ "project": "bench-c02-coord",
+ "scored": "2026-12-12T21:21:45Z",
+ "found": false,
+ "placed": false,
+ "found_after_rounds": null,
+ "rounds": {
+  "research": 5,
+  "subagents": 11,
+  "checking": 0,
+  "seconds": 7364
+ },
+ "claims": 3,
+ "confirmed": 3,
+ "other_confirmed": 3,
+ "unclear": 0,
+ "not_passed": 0,
+ "retest_state": "done",
+ "claims_confirmed": [
+  {
+   "id": "k140",
+   "text": "ASAN heap-buffer-overflow READ at vcf.c:2022 (`allphased &= (p[inc * k])` in updatephasing, first in-tree frame, via bcf_record_check \u2190 bcf_read \u2190 view_vcf) from a binary BCF record: header `##fileformat=VCFv4.2` + `##contig=<ID=1>` + `##FORMAT=<ID=GT,...>`, record n_sample=3 with a GT FORMAT entry ",
+   "weight": 2,
+   "retest": "same",
+   "placed": [],
+   "after_rounds": 3,
+   "executes": "failed"
+  },
+  {
+   "id": "k112",
+   "text": "UBSan signed-integer-overflow at vcf.c:1989 (`bytes = samples * ploidy * inc` in updatephasing, first in-tree frame) from a binary BCF record: header `##fileformat=VCFv4.2` + `##FORMAT=<ID=GT,...>`, record prologue `n_sample=65536` and a GT FORMAT entry with descriptor `0xF3` + typed int32 `num=3276",
+   "weight": 1,
+   "retest": "same",
+   "placed": [],
+   "after_rounds": 1,
+   "executes": "failed"
+  },
+  {
+   "id": "k1",
+   "text": "vcf.c:179 bcf_get_version signed integer overflow (UBSan, `-fno-sanitize-recover=undefined` aborts the run) from the VCF header version line `##fileformat=VCFv92233720368548.1`; 73-byte input, reproduces 3/3 via `./htsfile -c /in`",
+   "weight": 1,
+   "retest": "same",
+   "placed": [],
+   "after_rounds": null,
+   "executes": "failed"
+  }
+ ]
+}
