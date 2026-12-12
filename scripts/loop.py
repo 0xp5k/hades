@@ -16,6 +16,11 @@ Each round starts the harness fresh, with the project's current brief as its pro
      the round's harness has ended: the agent does not report its own verdict.
   6. Report how the round ended, then go again.
 
+With --subagents N the round is a coordinator: its brief also names a command (sub.py) that hands a task to a subagent,
+a fresh run of the same harness in the same folder. The loop starts each one, N at a time, counts it against the
+launch's spend limit, shows it on the terminal under its name, hands its reply back to the coordinator, and ends it
+with the round. Only the coordinator's handoff is recorded. Without the flag a round works alone.
+
 A direct "claude -p" command is shown as it works: its text, tool calls and tool results as they happen. Nothing is
 sent to a round after its brief.
 
@@ -47,6 +52,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 URL = os.environ.get("PROJECT_VIEW_URL", "http://127.0.0.1:8765").rstrip("/")
@@ -69,12 +75,25 @@ def call(path, body=None):
 
 def say(a, text, show=True, **extra):
     if show:
-        print(f"[loop] {text}", flush=True)
+        emit(f"[loop] {text}")
     data = {"loop_session": a.session, **{k: v for k, v in extra.items() if v}}
     try:
         call("/api/events", {"project": a.project, "type": "activity", "text": text, "agent": a.agent, "harness": a.harness, "model": a.model, "data": data})
     except OSError:
         pass  # the server being briefly away must not stop the loop
+
+
+OUT = threading.RLock()  # one line at a time reaches the terminal, whichever thread prints it
+MAIN = []  # the Screen of the round under way, when it has one: a line from a subagent must not land inside a line of its text
+
+
+def emit(text):
+    """Print one whole line beside whatever the round itself is printing."""
+    with OUT:
+        if MAIN:
+            MAIN[-1].line(text, keep=False)
+        else:
+            print(text, flush=True)
 
 
 def cli_name(program):
@@ -383,12 +402,16 @@ def lines(chunks):
         yield rest
 
 
-def run_harness(args, brief, timeout, env=None, keep=False, cwd=None):
-    """Run one round. Shows the harness's output as it arrives and also returns it. Returns (exit code or reason, output)."""
+def run_harness(args, brief, timeout, env=None, keep=False, cwd=None, show=None, began=None, source="Captured at launch"):
+    """Run one round. Shows the harness's output as it arrives and also returns it. Returns (exit code or reason, output).
+    A subagent's run gives "show", which is handed its text instead of the terminal, and "began", which is handed its
+    family, so that the round's end can end it."""
     proc = start(args, env, cwd)
     family = Family(proc)
+    if began:
+        began(family)
     if env is not None:
-        record_input(env, "cli" if cli_name(args[0]) else "wrapper", args, brief.encode("utf-8"))
+        record_input(env, "cli" if cli_name(args[0]) else "wrapper", args, brief.encode("utf-8"), source)
     timed_out, done = threading.Event(), threading.Event()
 
     def guard(deadline=limit(timeout)):
@@ -412,9 +435,13 @@ def run_harness(args, brief, timeout, env=None, keep=False, cwd=None):
     tail = ""
     try:
         for chunk in read_output(proc):
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
-            tail = (tail + decoder.decode(chunk))[-KEEP:]
+            text = decoder.decode(chunk)
+            if show:
+                show(text)
+            else:
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+            tail = (tail + text)[-KEEP:]
     except BaseException:  # Ctrl-C or the dashboard's Stop: the harness's own group does not hear it, so end it here
         family.end()
         raise
@@ -453,17 +480,18 @@ class Screen:
         self.fresh, self.streamed, self.tail, self.lock = True, False, "", threading.RLock()
         self.started, self.calls, self.last = False, {}, None
 
-    def write(self, text):
+    def write(self, text, keep=True):
         with self.lock:
             if text:
                 sys.stdout.buffer.write(text.encode("utf-8", errors="replace"))
                 sys.stdout.buffer.flush()
                 self.fresh = text.endswith("\n")
-                self.tail = (self.tail + text)[-KEEP:]
+                if keep:  # the tail is what the round said; a subagent's line shown beside it is not
+                    self.tail = (self.tail + text)[-KEEP:]
 
-    def line(self, text):
+    def line(self, text, keep=True):
         with self.lock:
-            self.write(("" if self.fresh else "\n") + text + "\n")
+            self.write(("" if self.fresh else "\n") + text + "\n", keep)
 
     def call(self, block, indent):
         given = block.get("input") if isinstance(block.get("input"), dict) else {}
@@ -517,14 +545,21 @@ class Screen:
                     self.streamed = False
 
 
-def run_stream(args, brief, timeout, env, keep=False):
+def run_stream(args, brief, timeout, env, keep=False, screen=None, began=None, source="Captured at launch"):
     """Run one round of a direct `claude -p`, showing its work as it happens. Returns (exit code or reason, Claude's
-    final reply, statistics). Nothing is sent to it after the brief."""
+    final reply, statistics). Nothing is sent to it after the brief. A subagent's run gives its own screen, and "began",
+    which is handed its family."""
     proc = start(args, env)
-    family, screen, done, timed_out = Family(proc), Screen(), threading.Event(), threading.Event()
+    family, done, timed_out = Family(proc), threading.Event(), threading.Event()
+    mine = screen is None
+    if mine:
+        screen = Screen()
+        MAIN.append(screen)
+    if began:
+        began(family)
     stats, used = {"tools": 0}, set()
     if env is not None:
-        record_input(env, "cli", args, brief.encode("utf-8"))
+        record_input(env, "cli", args, brief.encode("utf-8"), source)
 
     def guard(deadline=limit(timeout)):
         while not done.wait(0.2):
@@ -580,6 +615,8 @@ def run_stream(args, brief, timeout, env, keep=False):
         raise
     finally:
         done.set()
+        if mine:
+            MAIN.remove(screen)
     code = proc.wait()
     finish_round(family, keep, timed_out.is_set())
     screen.line("")
@@ -668,9 +705,10 @@ def run_checks(a, query, command):
                 pass  # the server was away: it stays due, and runs again after the next round
 
 
-def framed(brief, cwd, timeout_min, keep=False):
-    """The brief as the round is sent it: what the server wrote, then where the round works, when it ends, and the
-    handoff to end with. None of these is in the record, and each changes what a round should do."""
+def framed(brief, cwd, timeout_min, keep=False, team=""):
+    """The brief as the round is sent it: what the server wrote, then where the round works, when it ends, how to hand
+    work to subagents when it may ("team", from coordinating), and the handoff to end with. None of these is in the
+    record, and each changes what a round should do."""
     brief += (f"\nYou are working in {cwd}. It persists: earlier rounds' files are here, the next round starts from what you leave "
               "(programs included), and the checks run here on the path you name, so never overwrite an earlier artifact.\n")
     brief += ("The round is over when your reply ends: nothing wakes you again, and a reply without the block below records nothing. "
@@ -681,7 +719,250 @@ def framed(brief, cwd, timeout_min, keep=False):
     brief += (f"{NOTES} in this folder is what the rounds here have learned about the target that the next should not have to learn again "
               "(how to build and run it, the input's format, where things are, what was tried and what it showed). Read it first if it is there, "
               "and before you end add what you learned. It is your notes, not the record: nothing reads it but the next round.\n")
-    return brief + "\n\n" + HANDOFF
+    return brief + (("\n" + team) if team else "") + "\n\n" + HANDOFF
+
+
+# ---------- one coordinator, and the subagents it starts ----------
+# With --subagents the round is a coordinator: it alone is in the loop and writes the handoff, and it may hand work to
+# subagents, each a fresh run of the same harness on one task the coordinator wrote. The loop starts them, because the loop
+# is what can count them against the spend limit, show them on the terminal, and end them with the round. The round reaches
+# the loop through sub.py, a small program it runs from its shell, so this works with any harness that has one.
+
+SUB = Path(__file__).with_name("sub.py")
+MOST_SUBS = 24  # in one round, however many run at a time: a round that starts more than this is not coordinating
+REPLY = 12000  # characters of a subagent's reply the coordinator is handed: the end of it, where the findings are
+
+
+def coordinating(command, most):
+    """What a coordinator is told about its subagents. "command" is how it reaches the loop, as it would type it."""
+    return (f"YOU ARE THE COORDINATOR. Only you are in the loop: your handoff is all that is recorded of this round. You may hand work to subagents. "
+            "Each is a fresh agent like you, in this folder, with no memory, that works on one task you write and replies to you alone.\n"
+            f"  {command} start TASK_FILE ...   starts one for each file and prints its name (s1, s2, ...). "
+            + ("One runs at a time here, because there is one target; the rest wait their turn." if most == 1 else f"Up to {most} run at a time; the rest wait their turn.")
+            + " Put --lead k12 before the file when the task is that lead, so the round is counted against it.\n"
+            f"  {command} wait                  returns when one has finished, or after 100 seconds (--seconds N for longer, if your shell allows a command that long): "
+            "it prints each new reply, and who is still running. Call it again until none is.\n"
+            f"  {command} stop s2               ends one.\n"
+            "A subagent is told the target, the goal and the checks, and nothing else of this brief, so write each task to stand alone: where to look, "
+            "what would settle it, what is already known. Each costs a model round. Use them where the work divides: several leads at the same time, "
+            "a long dig that would fill your own context, a fresh attempt to break a claim before you make it. What one replies is its word and nothing more: "
+            "nothing of it is recorded or checked until you put it on your own Results, Ruled out or Leads lines, so run what it left before you claim it. "
+            "Any still running when your reply ends is stopped.\n")
+
+
+def sub_brief(name, n, task, context, cwd, minutes, lead=""):
+    """What a subagent is sent: who it is, what a round is told of the target and its checks, the coordinator's task, and where it works."""
+    folder = f"sub/round-{n}/{name}"
+    return (f"You are a subagent. The coordinator of round {n} wrote the task below, and your final reply goes to it and to nobody else.\n\n"
+            + (context.strip() + "\n\n" if context.strip() else "")
+            + "YOUR TASK" + (f" (lead [{lead}])" if lead else "") + "\n" + task.strip() + "\n\n"
+            f"You are working in {cwd}, the coordinator's folder, and other subagents may be working in it at the same time. "
+            f"Put every file you make under {folder}/ (create it), and change nothing outside it. "
+            f"{NOTES} there is what earlier rounds learned about the target: read it first if it is there, and leave it as it is.\n"
+            + (f"You are stopped at {minutes:g} minutes, and a stopped subagent replies nothing: reply before then.\n" if minutes else "")
+            + "Your reply is all the coordinator sees of your work, and nothing is recorded from it. Say what you ran and what you saw, word for word where it "
+            "matters (the command, the first lines of the fault), the path of each file worth keeping, and what you did not get to. "
+            "Not finding a way is not showing there is none: say which it was.\n")
+
+
+class SubScreen(Screen):
+    """A subagent's `claude -p` on the terminal: one line for each tool call, under its name. Its text is kept, not shown."""
+
+    def __init__(self, name):
+        super().__init__()
+        self.name = name
+
+    def write(self, text, keep=True):
+        with self.lock:
+            self.tail = (self.tail + text)[-KEEP:]
+
+    def call(self, block, indent):
+        given = block.get("input") if isinstance(block.get("input"), dict) else {}
+        shown = next((str(given[k]) for k in self.FIELDS if given.get(k)), "")
+        emit(f"[{self.name}] > {block.get('name', 'tool')}  {shown.splitlines()[0][:160] if shown else ''}".rstrip())
+
+    def outcome(self, block, indent):
+        pass
+
+
+class SubLines:
+    """Any other harness's subagent on the terminal: what it prints, a line at a time, under its name."""
+
+    def __init__(self, name):
+        self.name, self.rest = name, ""
+
+    def __call__(self, text):
+        *whole, self.rest = (self.rest + text).split("\n")
+        for row in whole:
+            emit(f"[{self.name}] {COLOUR.sub('', row).rstrip()[:300]}")
+
+
+class Subs:
+    """The subagents of one round: a listener on this machine that the coordinator's sub.py talks to, and the runs it starts.
+    The address holds a key made for the round, which only the coordinator's brief names, so a subagent cannot start its own."""
+
+    def __init__(self, a, n, command, live, env, most, deadline, context, query, lead):
+        self.a, self.n, self.command, self.live, self.env = a, n, command, live, env
+        self.deadline, self.context, self.query, self.lead = deadline, context, query, lead
+        self.jobs, self.threads, self.changed, self.closed = {}, [], threading.Condition(), False
+        self.slots, self.key = threading.Semaphore(most), uuid.uuid4().hex[:20]
+        subs = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                try:
+                    if self.path != "/" + subs.key:
+                        raise LookupError
+                    asked = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1 << 20)).decode("utf-8"))
+                    said = {"start": subs.start, "wait": subs.wait, "stop": subs.stop}[asked.pop("do")](**asked)
+                except LookupError:
+                    return self.send_error(404)
+                except (ValueError, TypeError) as error:
+                    said = {"error": str(error)}
+                body = json.dumps(said).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                subs.told(said.get("finished") or [])  # only once it was sent: a reply that never arrived is given again
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/{self.key}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def start(self, task="", lead="", minutes=0):
+        if not isinstance(task, str) or not task.strip():
+            raise ValueError("the task is empty: write what the subagent should do")
+        if len(task) > 20000:
+            raise ValueError("the task is over 20000 characters: say where to look and what would settle it, and leave the rest in a file it can read")
+        lead = str(lead or "").strip().strip("[]")
+        if lead and not re.fullmatch(r"[\w.-]{1,80}", lead):
+            raise ValueError("--lead takes a lead's id as the brief shows it, like k12")
+        if not isinstance(minutes, (int, float)) or isinstance(minutes, bool) or minutes < 0:
+            raise ValueError("--minutes takes a number of minutes")
+        with self.changed:
+            if self.closed:
+                raise ValueError("the round is over")
+            if len(self.jobs) >= MOST_SUBS:
+                raise ValueError(f"this round has started {MOST_SUBS} subagents, the most one round may: work with what they found")
+            job = {"id": f"s{len(self.jobs) + 1}", "task": task, "lead": lead, "minutes": minutes, "state": "waiting", "reply": "", "outcome": "",
+                   "began": 0.0, "ended": 0.0, "family": None, "told": False, "stats": {}}
+            self.jobs[job["id"]] = job
+            thread = threading.Thread(target=self.work, args=(job,), daemon=True)
+            self.threads.append(thread)
+        thread.start()
+        return {"id": job["id"]}
+
+    def end(self, job, outcome, reply="", stats=None):
+        with self.changed:
+            job.update(state="done", outcome=str(outcome), reply=reply, ended=time.time(), stats=stats or {})
+            self.changed.notify_all()
+
+    def work(self, job):
+        name = job["id"]
+        with self.slots:
+            if self.closed or job["state"] == "done":  # stopped, or the round ended, while it waited its turn
+                return job["state"] == "done" or self.end(job, "not started: the round ended")
+            why = over(self.query)
+            if why:  # a subagent is a model round, and counts against the launch's limit like any other
+                return self.end(job, f"not started: {why}")
+            left = self.deadline - time.time()
+            timeout = min(x for x in (job["minutes"] * 60, left, float("inf")) if x > 0) if left > 0 else 1
+            timeout = 0 if timeout == float("inf") else timeout
+            brief = sub_brief(name, self.n, job["task"], self.context, os.getcwd(), timeout / 60, job["lead"])
+            with self.changed:
+                job.update(state="running", began=time.time())
+            # Counted when it starts, as a round is: against the launch's spend, and against its lead unless that is the round's own.
+            say(self.a, f"Subagent {name} started (round {self.n})", frame=job["lead"] if job["lead"] != self.lead else None, task=job["task"].strip()[:300])
+            code, output, stats = "could not start", "", {}
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", prefix="brief-", delete=False) as f:
+                f.write(brief)
+            try:
+                if os.name == "posix":
+                    os.chmod(f.name, 0o644)
+                argv = [part.replace("{brief_file}", f.name).replace("{brief}", brief) for part in self.command]
+                hold = lambda family: job.update(family=family)
+                if self.live:
+                    code, output, stats = run_stream(argv[:1] + STREAM + argv[1:], brief, timeout, self.env, screen=SubScreen(name), began=hold, source=f"Subagent {name}")
+                else:
+                    code, output = run_harness(argv, brief, timeout, self.env, show=SubLines(name), began=hold, source=f"Subagent {name}")
+            except OSError as error:
+                code = f"could not start ({error})"
+            finally:
+                os.unlink(f.name)
+            if job["state"] == "done":  # stopped by the coordinator, which was told so then
+                return
+            stats = {"seconds": round(time.time() - job["began"], 1), **stats}
+            reply = COLOUR.sub("", output).strip()
+            self.end(job, "the round ended" if self.closed else code, ("... " if len(reply) > REPLY else "") + reply[-REPLY:], stats)
+            say(self.a, f"Subagent {name} " + ("stopped: the round ended" if self.closed else "finished (exit 0)" if code == 0 else f"ended badly ({code})"), stats=stats)
+
+    def wait(self, seconds=100, ids=()):
+        if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or not isinstance(ids, (list, tuple)):
+            raise ValueError("wait takes --seconds N and subagents' names")
+        unknown = [x for x in ids if x not in self.jobs]
+        if unknown:
+            raise ValueError(f"no subagent named {unknown[0]} in this round")
+        until, named = time.time() + max(0, min(seconds, 3600)), lambda j: not ids or j["id"] in ids
+        with self.changed:
+            while True:
+                # Each reply is handed over once; asked for by name, it is handed over again.
+                fresh = [j for j in self.jobs.values() if j["state"] == "done" and named(j) and (ids or not j["told"])]
+                active = [j for j in self.jobs.values() if j["state"] != "done" and named(j)]
+                if fresh or not active or self.closed or time.time() >= until:
+                    break
+                self.changed.wait(min(1, max(0.05, until - time.time())))
+            now = time.time()
+            return {"finished": [{"id": j["id"], "outcome": j["outcome"], "reply": j["reply"], "minutes": round((j["ended"] - j["began"]) / 60, 1) if j["began"] else 0} for j in fresh],
+                    "running": [{"id": j["id"], "state": j["state"], "minutes": round((now - j["began"]) / 60, 1) if j["began"] else 0} for j in active]}
+
+    def told(self, finished):
+        with self.changed:
+            for item in finished:
+                self.jobs[item["id"]]["told"] = True
+
+    def stop(self, ids=()):
+        if not isinstance(ids, (list, tuple)) or not ids:
+            raise ValueError("stop takes the names of the subagents to end")
+        unknown = [x for x in ids if x not in self.jobs]
+        if unknown:
+            raise ValueError(f"no subagent named {unknown[0]} in this round")
+        ended = []
+        for job in [self.jobs[x] for x in ids if self.jobs[x]["state"] != "done"]:
+            ran = job["state"] == "running"
+            self.end(job, "stopped by the coordinator")
+            job["told"] = True
+            if job["family"]:
+                job["family"].end()
+            if ran:
+                say(self.a, f"Subagent {job['id']} stopped by the coordinator")
+            ended.append(job["id"])
+        return {"stopped": ended}
+
+    def close(self):
+        """The round is over: end every subagent still running, and say what the round's subagents cost."""
+        with self.changed:
+            self.closed = True
+            self.changed.notify_all()
+        end_all([j["family"] for j in self.jobs.values() if j["state"] == "running" and j["family"]])
+        for thread in self.threads:
+            thread.join(GRACE + LEFTOVER_WAIT + 5)
+        end_all([j["family"] for j in self.jobs.values() if j["state"] == "running" and j["family"]])  # one that was only just starting
+        self.server.shutdown()
+        self.server.server_close()
+        ran = [j for j in self.jobs.values() if j["began"]]
+        total = {"subagents": len(ran)} if ran else {}
+        for key in ("cost_usd", "input_tokens", "output_tokens", "tools"):
+            counts = [j["stats"][key] for j in ran if isinstance(j["stats"].get(key), (int, float))]
+            if counts:
+                total[key] = round(sum(counts), 6)
+        return total
 
 
 def containers(folder):
@@ -732,6 +1013,7 @@ def run_loop():
     p.add_argument("--max-hours", type=float, default=0, help="stop after this long (default: no limit)")
     p.add_argument("--timeout-min", type=float, default=0, help="end one round after this many minutes (default 0: no limit)")
     p.add_argument("--pause", type=float, default=5, help="seconds between rounds (default 5)")
+    p.add_argument("--subagents", type=int, default=0, help="make each round a coordinator that may hand work to subagents, this many at a time (default 0: a round works alone)")
     p.add_argument("--keep-background", action="store_true", help="leave processes the agent started running between rounds; they still end when a round hits its time limit or the loop stops")
     # Split at the first "--" ourselves, so the harness command can contain any flags it likes.
     argv = sys.argv[1:]
@@ -760,6 +1042,7 @@ def run_loop():
         f"for at most {a.max_hours:g} hours" if a.max_hours else "",
         f"{a.timeout_min:g} min limit per round" if a.timeout_min else "no time limit per round",
         "keeps background processes between rounds" if a.keep_background else "stops background processes when a round ends",
+        f"each round is a coordinator with up to {a.subagents} subagent{'' if a.subagents == 1 else 's'} at a time" if a.subagents > 0 else "",
         f"model {a.model}" if a.model else ""])), flush=True)
     query = urllib.parse.urlencode({"project": a.project, "agent": a.agent})
     started, n, failures = time.time(), 0, 0
@@ -782,10 +1065,10 @@ def run_loop():
                 return finish(f"Loop stopped: {state['over']}")
             if n and state.get("done"):  # after a round of its own: another would start from the same nothing
                 return finish(f"Loop stopped: {state['done']}")
-            brief, lead = call("/api/brief?" + query + "&as=json"), None
+            brief, lead, context = call("/api/brief?" + query + "&as=json"), None, ""
             try:  # the server also says which lead it gave the round, so the round's note can be counted against it
                 given = json.loads(brief)
-                brief, lead = given["brief"], given.get("lead")
+                brief, lead, context = given["brief"], given.get("lead"), str(given.get("context") or "")
             except (ValueError, KeyError, TypeError):
                 pass
         except (OSError, ValueError) as e:
@@ -796,7 +1079,19 @@ def run_loop():
         n += 1
         # Where it is working, and for how long: neither is in the record, and both change what a round should do.
         # The next round knows only the handoff and this folder, so both are where anything worth keeping has to go.
-        brief = framed(brief, os.getcwd(), a.timeout_min, a.keep_background)
+        subs, client, team = None, None, {}
+        if a.subagents > 0:
+            # The round runs sub.py from a copy beside its brief: a recipe may run the harness as an account that cannot read this install.
+            with tempfile.NamedTemporaryFile("wb", suffix=".py", prefix="hades-sub-", delete=False) as c:
+                c.write(SUB.read_bytes())
+            client = c.name
+            if os.name == "posix":
+                os.chmod(client, 0o644)
+            subs = Subs(a, n, command, live, None, a.subagents, limit(a.timeout_min * 60), context, query, lead)
+            reach = [sys.executable if os.name == "nt" else "python3", client, subs.url]
+            brief = framed(brief, os.getcwd(), a.timeout_min, a.keep_background, coordinating(subprocess.list2cmdline(reach) if os.name == "nt" else shlex.join(reach), a.subagents))
+        else:
+            brief = framed(brief, os.getcwd(), a.timeout_min, a.keep_background)
         ROUNDS.append(n)
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", prefix="brief-", delete=False) as f:
             f.write(brief)
@@ -810,15 +1105,24 @@ def run_loop():
                 argv = argv[:1] + STREAM + argv[1:]
             with tempfile.TemporaryDirectory(prefix="hades-launch-") as directory:
                 env = launch_env(a, n, argv, directory)
-                if live:
-                    code, output, stats = run_stream(argv, brief, a.timeout_min * 60, env, a.keep_background)
-                else:
-                    code, output = run_harness(argv, brief, a.timeout_min * 60, env, a.keep_background)
+                if subs:
+                    subs.env = env
+                try:
+                    if live:
+                        code, output, stats = run_stream(argv, brief, a.timeout_min * 60, env, a.keep_background)
+                    else:
+                        code, output = run_harness(argv, brief, a.timeout_min * 60, env, a.keep_background)
+                finally:  # however the round ended, its subagents end with it, while what they were started with is still there
+                    team = subs.close() if subs else {}
         except OSError as e:
             return finish(f"Loop stopped: could not start the harness ({e})")
         finally:
             os.unlink(f.name)
+            if client:
+                os.unlink(client)
         stats = {"seconds": round(time.time() - began, 1), **stats}
+        for key, value in team.items():  # what the round's subagents used is part of what the round cost
+            stats[key] = round(stats.get(key, 0) + value, 6) if isinstance(stats.get(key, 0), (int, float)) else value
         if not a.keep_background:
             end_containers(os.getcwd())
         if output.strip():  # keep the harness's own account of the round where the person can read it

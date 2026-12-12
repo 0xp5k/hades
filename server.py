@@ -26,7 +26,8 @@ What the loop, the page and a chat agent call:
   POST /api/project  {"project", ...}         set goal, rules, direction, paused or loop
   POST /api/new      {"project", "goal"}      create a project; with "source", "build" and "entries" it has its target too
   POST /api/target   {"project", "source", "build", "entries"}   give a project its target, and the checks that test what is found
-  POST /api/launch   {"project", ...}         start the project's loops from a recipe in launchers.json; "add": true starts one more beside them
+  POST /api/launch   {"project", ...}         start the project's loop from a recipe in launchers.json: one coordinator that starts its own subagents, or
+                                             ("subagents": 0) loops that work alone, where "add": true starts one more beside them
   POST /api/stop     {"project"}              stop them, or with "agent" just that one
 
 Trust: every caller is on this machine and is trusted, with one exception: a check's verdict is taken only with the key
@@ -739,6 +740,7 @@ THREAD_KEYS = ("ts", "agent", "source", "text", "status", "body", "conditions", 
 VERDICT_KEYS = ("verdict", "detail", "checked", "digest", "fp", "ts")
 MARK_KEYS = ("priority", "status", "score")
 STARTED = re.compile(r"(?:Round|Iteration) \d+ started")
+SUB_STARTED = re.compile(r"Subagent \S+ started")  # a coordinator's subagent: a model round like any other, started inside a round
 
 
 def research(project, query=""):
@@ -749,8 +751,9 @@ def research(project, query=""):
     gates = sealed(project, cfg)
     nodes, attempts = {}, {}
     for i, e in enumerate(load(project)):
-        if e["type"] == "activity" and isinstance(e.get("data"), dict) and isinstance(e["data"].get("frame"), str) and STARTED.match(e.get("text") or ""):
+        if e["type"] == "activity" and isinstance(e.get("data"), dict) and isinstance(e["data"].get("frame"), str) and (STARTED.match(e.get("text") or "") or SUB_STARTED.match(e.get("text") or "")):
             # A round is spent on its lead ("frame" in the round's data on disk) when it starts, so one that crashes, times out or prints nothing still counts.
+            # So is a subagent its coordinator started on a lead, which the coordinator named when it started it.
             attempts[e["data"]["frame"]] = attempts.get(e["data"]["frame"], 0) + 1
         if e["type"] == "note" and isinstance(e.get("data"), dict) and isinstance(e["data"].get("frame"), str):
             # The lead was offered, not assigned. A round whose handoff never names it went somewhere else, so it is not spent.
@@ -910,7 +913,7 @@ def model_flag(command):
     return None
 
 
-LOOP_DEFAULTS = {"rounds": 4, "timeout_min": 0, "keep_background": False, "workers": 1, "spend": 0, "second_look": False}  # research: no time limit
+LOOP_DEFAULTS = {"rounds": 4, "timeout_min": 0, "keep_background": False, "workers": 1, "subagents": 4, "spend": 0, "second_look": False}  # research: no time limit
 LOOP_RULES = {  # what each loop setting may be, and how to say so when it is not
     "recipe": (lambda v: isinstance(v, str) and bool(NAME.match(v)), "a recipe name from launchers.json"),
     "model": (lambda v: isinstance(v, str) and bool(MODEL.match(v)), "1 to 80 letters, digits or . : - [ ] / @"),
@@ -919,7 +922,8 @@ LOOP_RULES = {  # what each loop setting may be, and how to say so when it is no
     "keep_background": (lambda v: isinstance(v, bool), "true or false"),
     "second_look": (lambda v: isinstance(v, bool), "true or false: whether a lead a round rules out gets one more round, by a round not shown the first one's reasons, before it is closed"),
     "workers": (lambda v: isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 4, "a whole number from 1 to 4: how many rounds run side by side, each on its own lead and in its own folder"),
-    "spend": (lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 10000, "a whole number from 0 (no limit) to 10000: the most model rounds one launch may use, research and checking together"),
+    "subagents": (lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 8, "a whole number from 0 to 8: how many subagents a round, as coordinator, may have running at a time; 0 for rounds that work alone"),
+    "spend": (lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 10000, "a whole number from 0 (no limit) to 10000: the most model rounds one launch may use: research rounds, subagents and checking together"),
 }
 
 
@@ -962,6 +966,17 @@ def second_look(project):
 def doubter(n):
     """The agent whose round ruled this lead out the first time, or ""."""
     return next((h.get("agent") or "" for h in reversed(n.get("history") or []) if h.get("doubt")), "") if n.get("doubt") else ""
+
+
+def team(settings, said):
+    """How many subagents a launch's rounds may run at a time, from its settings: the loop is one coordinator that starts
+    its own subagents, unless it is several loops side by side, the way Hades ran before, which then work alone.
+    "said" is whether anyone chose "subagents": a project saved with several workers and no word on subagents keeps running as it did."""
+    if settings["workers"] > 1 and settings["subagents"] > 0:
+        if said:
+            raise ValueError('there is one coordinator, and it starts its own subagents: set "workers": 1, or "subagents": 0 to run loops side by side, each working alone')
+        return 0
+    return settings["subagents"]
 
 
 def recipe_model(command):
@@ -1065,8 +1080,10 @@ def target_spec(project):
 
 
 def launch(data):
-    """Start the project's loops from a recipe: as many as "workers" says. With "add": true, start one more beside those
-    already running and leave them as they are; it takes the next free lead and shares their spend limit."""
+    """Start the project's loop from a recipe. Its rounds are a coordinator that may hand work to "subagents" at a time;
+    with "subagents": 0 the rounds work alone, and "workers" says how many loops run side by side. With "add": true, start
+    one more loop beside those already running and leave them as they are; it takes the next free lead and shares their
+    spend limit. A coordinator is the only loop on its project: nothing is added beside it."""
     project, wanted = check_name(data.get("project")), recipes()
     if not (PROJECTS / project).is_dir():
         raise ValueError("no such project")
@@ -1088,6 +1105,9 @@ def launch(data):
         raise ValueError("recipe must be one of: " + ", ".join(wanted))
     recipe = wanted[name]
     settings = {k: asked.get(k, saved.get(k, v)) for k, v in recipe_defaults(recipe).items()}
+    if add and mine and "subagents" not in asked:
+        settings["subagents"] = 0  # a loop beside others works alone, as they do
+    settings["subagents"] = team(settings, any("subagents" in x for x in (asked, saved, clean_loop(recipe, strict=False))))
     model = asked.get("model") or saved.get("model")
     base = with_model(recipe["command"], model) if model else recipe["command"]
     settings["model"], rounds = recipe_model(base), settings["rounds"]
@@ -1098,6 +1118,9 @@ def launch(data):
         here = {a for (p, a) in alive if p == project} | {a for a in worked(project) if orphan(project, a)}
         if here and not add:
             raise ValueError(f'a loop is already running on this project ({sorted(here)[0]}); stop it first, or send "add": true to start another beside it')
+        if here and (settings["subagents"] or any(r["settings"].get("subagents") for r in mine)):
+            raise ValueError("a coordinator is the only loop on its project, and starts its own subagents: nothing is added beside it. "
+                             'To run loops side by side, stop it and launch with "subagents": 0')
         if len(here) + count > 1 and one_machine(project):
             raise ValueError("this project's target is not in containers, so every loop would share one target and one flag: a round's own exploit attempt "
                              "could pass another claim's check. Run one loop at a time on it (workers 1, and no added loop)")
@@ -1126,7 +1149,9 @@ def launch(data):
             env["PROJECT_VIEW_URL"], env["HADES_WORK"] = f"http://127.0.0.1:{PORT}", str(WORK)
             command = [sys.executable, str(ROOT / "scripts" / "loop.py"), project, "--agent", agent, "--harness", str(recipe.get("label") or name),
                        "--max-iterations", str(rounds), "--timeout-min", f'{settings["timeout_min"]:g}',
-                       *(["--keep-background"] if settings["keep_background"] else []), "--"] + program
+                       *(["--keep-background"] if settings["keep_background"] else []),
+                       # one target outside containers is one flag: its subagents take turns, so that no two try an exploit on it at once
+                       *(["--subagents", str(1 if one_machine(project) else settings["subagents"])] if settings["subagents"] else []), "--"] + program
             session = uuid.uuid4().hex
             env["HADES_LAUNCH_SESSION"] = session
             env["HADES_DETAILS_DB"] = str((WORK / ".hades" / "invocations.sqlite3").resolve())
@@ -1930,6 +1955,30 @@ def brief(project, agent):
     return plan(project, agent)[0]
 
 
+def check_lines(project, cfg, gates):
+    """One line for each of the project's checks, as a round is told them, and how to try an artifact on the lab machine when there is one."""
+    lab = target_spec(project).get("lab")
+    also = lambda g: "" if required(g) else "(an extra check: it runs only on what passed the checks above, and does not decide whether a result counts) "
+    return [*[f'- {g["name"]}: ' + also(g) + (shown([fill(part, project) for part in g["command"]]) + ("" if any("{artifact}" in part for part in g["command"]) else " <artifact>")
+                                             if "command" in g else "a separate round that sees only your claim and tries to refute it. It is told: " + g["refute"]) for g in gates],
+            *([f'- To run an artifact against {lab} the way the checks run it against the target: ' + shown([fill(part, project) for part in ("{python}", "{kit}/vr.py", "try", "{project}")]) + " <artifact>"]
+              if lab and any("vr.py" in part for g in gates for part in g.get("command", [])) else [])]
+
+
+def sub_context(project):
+    """What a coordinator's subagent is told besides its task: the target, the goal and the rules, and what a result has to
+    pass to count. Nothing of where the project stands: the coordinator knows that, and wrote the task from it."""
+    cfg = config(check_name(project))
+    gates = gates_of(cfg)
+    stops, hint = [g for g in gates if required(g)], str(cfg.get("artifact") or "").strip()[:600]
+    return "\n".join([*[f"{k.upper()}: {cfg[k]}" for k in ("target", "goal", "rules") if isinstance(cfg.get(k), str) and cfg[k].strip()],
+                      *(["", f"A RESULT COUNTS ONLY WHEN IT PASSES {'THE CHECKS, in this order' if len(stops) > 1 else 'THE CHECK'}: " + ", ".join(g["name"] for g in stops) + ".",
+                         "- They run after the round, on what the coordinator claims. A check is run on an artifact" + (f": {hint}" if hint else "")
+                         + ". Leave it as a file and give its path in your reply.",
+                         *check_lines(project, cfg, gates),
+                         "- The checks and what they read are not yours to edit. If one looks wrong, say so in your reply."] if gates else [])])
+
+
 def shown(command):
     """A command as someone would type it in this machine's shell."""
     return subprocess.list2cmdline(command) if WINDOWS else shlex.join(command)
@@ -1978,20 +2027,16 @@ def plan(project, agent, hold=False):
     recall = notes and (before is None or before == (offered["id"] if offered else None))  # a note about a different lead would pull this round off its own
     recall = recall and not (offered and offered.get("doubt"))  # a second look is a fresh one: the note may be the very round that ruled the lead out
     stops = [g for g in gates if required(g)]
-    lab = target_spec(project).get("lab")
     if gates:
         hint = str(cfg.get("artifact") or "").strip()[:600]
         rounds = [g for g in gates if "command" not in g]
-        also = lambda g: "" if required(g) else "(an extra check: it runs only on what passed the checks above, and does not decide whether a result counts) "
         rule = [f"A RESULT COUNTS ONLY WHEN IT PASSES {'THE CHECKS, in this order' if len(stops) > 1 else 'THE CHECK'}: " + ", ".join(g["name"] for g in stops) + ".",
                 "- They run after the round, on every Results line. End a line with [check: <artifact>] to name what should be checked"
                 + (f": {hint}" if hint else "") + ". A command check cannot run without one.",
-                *[f'- {g["name"]}: ' + also(g) + (shown([fill(part, project) for part in g["command"]]) + ("" if any("{artifact}" in part for part in g["command"]) else " <artifact>")
-                                        if "command" in g else "a separate round that sees only your claim and tries to refute it. It is told: " + g["refute"]) for g in gates],
+                *(lines := check_lines(project, cfg, gates))[:len(gates)],
                 "- A check sees the Results line and its artifact, and nothing else from this round."
                 + (" Each line costs " + ("a full checking round." if len(rounds) == 1 else f"up to {len(rounds)} full checking rounds.") if rounds else ""),
-                *([f'- To run an artifact against {lab} the way the checks run it against the target: ' + shown([fill(part, project) for part in ("{python}", "{kit}/vr.py", "try", "{project}")]) + " <artifact>"]
-                  if lab and any("vr.py" in part for g in gates for part in g.get("command", [])) else []),
+                *lines[len(gates):],
                 "- The checks and what they read are not yours to edit. If one looks wrong, say so in your Handoff."]
     else:
         rule = ["Nothing re-checks your results, so every result you report is a claim. Say what you observed and how to see it again."]
@@ -2090,7 +2135,14 @@ def sent(project):
         text = (shown([fill(part, project) for part in g["command"]]) + ("" if any("{artifact}" in part for part in g["command"]) else " <artifact>") if "command" in g
                 else refuter_brief(n, g))
         gates.append({"name": g["name"], "kind": "command" if "command" in g else "refute", "required": required(g), "text": text})
-    return {"round": loop.framed(plan(project, "a new loop")[0], str(WORK / project / "<agent>"), timeout, bool(set_.get("keep_background"))), "checks": gates, "example": not made}
+    own = recipes().get(set_.get("recipe") or "") or {}
+    try:  # whether a launch now would be a coordinator, and with how many subagents at a time
+        most = team({**recipe_defaults(own), **set_}, "subagents" in set_ or "subagents" in clean_loop(own, strict=False))
+    except ValueError:
+        most = 0
+    most = 1 if most and one_machine(project) else most
+    return {"round": loop.framed(plan(project, "a new loop")[0], str(WORK / project / "<agent>"), timeout, bool(set_.get("keep_background")),
+                                 loop.coordinating("python3 <sub.py> <the round's address>", most) if most else ""), "checks": gates, "example": not made}
 
 
 def writeups(project, name=None):
@@ -2209,18 +2261,19 @@ def report(project, thread):
 
 
 def spent(project):
-    """What the project has cost, in the one unit Hades counts: model rounds. A research round is one; so is each run
-    of a refuter. "launch" is what the loops running now have used, against the launch's limit if it has one."""
+    """What the project has cost, in the one unit Hades counts: model rounds. A research round is one; so is each
+    subagent a coordinator starts, and each run of a refuter. "launch" is what the loops running now have used, against the launch's limit if it has one."""
     events, gates = load(project), {g["name"]: g for g in gates_of(config(project))}
     runs = [r for r in launched(project) if r["alive"]]
     since, limit = (LAUNCHES.get(project) or {}).get("since") if runs else None, (LAUNCHES.get(project) or {}).get("spend") if runs else None
     rounds = [e for e in events if e["type"] == "activity" and STARTED.match(e.get("text") or "")]
+    subs = [e for e in events if e["type"] == "activity" and SUB_STARTED.match(e.get("text") or "")]
     checks = [e for e in events if e["type"] == "research" and e.get("source") == "gate" and "command" not in gates.get(e.get("gate"), {"command": 1})]
     seconds = sum(e["data"]["stats"]["seconds"] for e in events if e["type"] == "activity" and isinstance(e.get("data"), dict)
                   and isinstance(e["data"].get("stats"), dict) and isinstance(e["data"]["stats"].get("seconds"), (int, float)))
-    return {"research": len(rounds), "checking": len(checks), "seconds": round(seconds),
+    return {"research": len(rounds), "subagents": len(subs), "checking": len(checks), "seconds": round(seconds),
             "confirmed": sum(1 for n in research(project) if n["bucket"] == "confirmed"),
-            "launch": sum(1 for e in rounds + checks if e.get("ts", "") >= since) if since else None,
+            "launch": sum(1 for e in rounds + subs + checks if e.get("ts", "") >= since) if since else None,
             "limit": limit or None}
 
 
@@ -2284,13 +2337,16 @@ def status(project, base):
               "running as " + ", ".join(sorted(working(project))) + " (started before this server was restarted, so its settings are not shown; /api/stop ends it)" if working(project) else
               "not running" + (f' ({stopped["text"].replace(" 1 rounds", " 1 round")}, {ago(stopped.get("ts"))})' if stopped else "")),
            *doing,
+           *([f'Each round is a coordinator: it alone writes the handoff, and may hand work to subagents, {alive["settings"]["subagents"]} at a time'
+              + (" (1 at a time here, because the target is not in containers)" if one_machine(project) and alive["settings"]["subagents"] > 1 else "") + ". A subagent is a model round."]
+             if alive and alive["settings"].get("subagents") else []),
            *(["PROBLEM: " + config_problem(project) + ". The loop holds until it is fixed."] if config_problem(project) else []),
            *(["Second look: on. A lead is closed only when two rounds have ruled it out; the second is not shown the first one's reasons."] if second_look(project) else []),
            "Checks: " + (" -> ".join(g["name"] + (f" ({kind(g)})" if kind(g) else "") for g in gates) if gates else
                         "none, so every result stays a claim and nothing can be confirmed. Give the project a target (POST /api/target, see AGENTS.md): "
                         "a program has to replay a result before it counts."),
            *([reach(project)] if reach(project) else []),
-           f'Spent: {cost["research"]} research round{"" if cost["research"] == 1 else "s"}' + (f' and {cost["checking"]} by checks a model runs' if cost["checking"] else "") + f', for {cost["confirmed"]} confirmed.'
+           f'Spent: {cost["research"]} research round{"" if cost["research"] == 1 else "s"}' + (f', {cost["subagents"]} by subagents' if cost["subagents"] else "") + (f' and {cost["checking"]} by checks a model runs' if cost["checking"] else "") + f', for {cost["confirmed"]} confirmed.'
            + (f' This launch: {cost["launch"]} of {cost["limit"]} model rounds.' if cost["limit"] else ""),
            f'Counts: {len(by("confirmed"))} confirmed, ' + "".join(f'{sum(1 for x in by("confirmed") if ((x.get("checks") or {}).get(g["name"]) or {}).get("live") and x["checks"][g["name"]]["verdict"] == "passed")} of them also passed {g["name"]}, ' for g in gates if g.get("required") is False)
            + f'{len(by("failed")) + len(by("error"))} did not pass, {len(by("checking"))} being checked, '
@@ -2377,7 +2433,7 @@ def status(project, base):
             f'- Tell every round something: /api/project {{{p}, "direction": "..."}}',
             f'- Overrule an assumption: /api/events {{{p}, "type": "question", "id": "q1", "answer": "...", "source": "you"}}',
             f'- Hold or release the loop: /api/project {{{p}, "paused": true}}. Start or stop it: /api/launch or /api/stop {{{p}}} (starting spends the person\'s model usage: ask first)',
-            f'- Add one more loop beside those running, without stopping them: /api/launch {{{p}, "add": true}} (a "recipe" there starts a different agent). Stop one: /api/stop {{{p}, "agent": "name"}}',
+            f'- Run loops side by side, each working alone, in place of one coordinator: launch with "subagents": 0 and "workers": 2 to 4. Then add one more beside those running: /api/launch {{{p}, "add": true}} (a "recipe" there starts a different agent). Stop one: /api/stop {{{p}, "agent": "name"}}',
             f'- Hand a confirmed claim to someone outside the project: GET {base}/api/report?project={project}&id={best} gives it as Markdown, from the record',
             '- Say how many rounds a lead is worth, or reopen one: the same event as putting it first, with "score": 4 or "status": "open"',
             f'- Replay every confirmed claim against another version of the target: /api/retest {{{p}, "source": "/full/path/to/that/tree"}}',
@@ -2469,7 +2525,7 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/brief":
                 text, lead = plan(arg("project"), arg("agent")[:80], hold=arg("as") == "json")
                 if arg("as") == "json":  # the loop asks this way, to learn which lead its round was given
-                    return self.reply(200, {"brief": text, "lead": lead})
+                    return self.reply(200, {"brief": text, "lead": lead, "context": sub_context(arg("project"))})
                 self.reply(200, text.encode(), "text/plain; charset=utf-8")
             else:
                 self.reply(404, {"error": "not found"})

@@ -278,15 +278,44 @@ Loop settings live in `project.json` under `loop` and are set from Settings or `
 | `model` | a model name for the recipe's command | the recipe's own |
 | `rounds` | 0 (until stopped) to 500 | 4 |
 | `timeout_min` | minutes per round, 0 (no limit) to 1440 | 0 |
-| `workers` | 1 to 4 loops side by side | 1 |
-| `spend` | the most model rounds one launch may use, research and checking together; 0 for no limit | 0 |
+| `subagents` | 0 to 8: how many subagents a round, as coordinator, may have running at a time; 0 for rounds that work alone | 4 (0 when `workers` is above 1) |
+| `workers` | 1 to 4 loops side by side, each working alone | 1 |
+| `spend` | the most model rounds one launch may use: research rounds, subagents and checking together; 0 for no limit | 0 |
 | `second_look` | a lead one round rules out stays queued for one more round, which is not shown the first one's reasons, and is closed only if that round rules it out too. One more round on every lead that is ruled out; holds from the next handoff | false |
 | `keep_background` | leave what the agent started running between rounds: its processes, and containers that mount its folder. Off, both are stopped when a round ends; on, when the loop ends | false |
 
-With `workers` above 1 a launch starts that many loops of the recipe (`<recipe>-1`, `<recipe>-2`). They share the
-record and nothing else: each has its own folder, is given a different lead, and runs the checks on its own claims.
+**One coordinator, with subagents.** A launch starts one loop, and each of its rounds is a coordinator. It is sent
+the same brief as before (the queue, the claims, what the checks said) and one thing more: a command that hands a
+task to a subagent.
 
-**Adding and removing loops while it runs.** Add a loop on Terminal, or `POST /api/launch {"project", "add": true}`,
+```sh
+python3 <sub.py> <the round's address> start --lead k12 task.md   # one subagent for each file; prints s1, s2, ...
+python3 <sub.py> <the round's address> wait                       # the replies that have come in, and who is still running
+python3 <sub.py> <the round's address> stop s2
+```
+
+A subagent is a fresh run of the same recipe, in the coordinator's folder, with no memory. It is told the target, the
+goal, the rules and the checks, then the task the coordinator wrote, and nothing else; its files go under
+`sub/round-<n>/<name>/`. Its reply goes back to the coordinator and nowhere else: nothing is recorded from it, and a
+subagent cannot start subagents. The record is still made from one handoff a round, the coordinator's, and the checks
+still run on that handoff's Results lines after the round. That is the point of the shape: one agent holds the whole
+picture, decides how the work divides, reads every reply, and is the only writer of the record, where loops side by
+side each saw one lead and wrote their own.
+
+- At most `subagents` run at a time; the rest wait their turn, and a round may start 24 in all.
+- Each subagent is a model round: it counts against `spend`, and none starts once the limit is reached.
+- A subagent started with `--lead` has a round counted against that lead, as a round offered it would.
+- Subagents end when the coordinator's reply ends, or at the round's time limit.
+- On a target that is not in containers (`"image": "none"`) one runs at a time, because there is one target and one flag.
+- The command works from any agent that has a shell. The Terminal shows each subagent's tool calls under its name.
+
+**Loops side by side, the way Hades ran before.** Set `"subagents": 0` and `workers` above 1, and a launch starts
+that many loops of the recipe (`<recipe>-1`, `<recipe>-2`). They share the record and nothing else: each has its own
+folder, is given a different lead, works alone, and runs the checks on its own claims. A project saved with `workers`
+above 1 and no `subagents` runs this way without being changed. The two do not mix: a coordinator is the only loop on
+its project. To compare them, run each on a fresh project with the same target and the same `spend`.
+
+**Adding and removing loops while it runs.** Beside loops that work alone (not beside a coordinator), Add a loop on Terminal, or `POST /api/launch {"project", "add": true}`,
 starts one more loop beside those running and leaves them as they are, up to four on a project. It runs under the
 same settings unless you send others, and `"recipe"` there starts a different agent beside the first, which is how to
 put a second model on the same record. `POST /api/stop {"project", "agent": "<name>"}` stops one and leaves the rest.

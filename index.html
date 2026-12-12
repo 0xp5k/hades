@@ -517,12 +517,17 @@
       <div><label class="lbl" for="ls-timeout">Time limit per round</label>
         <div class="ls-pair"><input class="field glass ls-num" id="ls-timeout" type="number" min="1" max="1440" inputmode="numeric"><span class="sub">min</span>
           <label class="ls-check"><input type="checkbox" id="ls-timeout-off"> No limit</label></div></div>
+      <div><label class="lbl" for="ls-subagents">Subagents at a time</label>
+        <select class="field glass" id="ls-subagents" aria-describedby="ls-subagents-help"><option value="0">None</option><option value="1">1</option><option value="2">2</option>
+          <option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select>
+        <p class="ls-help" id="ls-subagents-help">Each round is a coordinator that may hand work to this many subagents at once. Each is a model round.</p></div>
       <div><label class="lbl" for="ls-workers">Loops side by side</label>
-        <select class="field glass" id="ls-workers"><option value="1">1</option><option value="2">2</option>
-          <option value="3">3</option><option value="4">4</option></select></div>
+        <select class="field glass" id="ls-workers" aria-describedby="ls-workers-help"><option value="1">1</option><option value="2">2</option>
+          <option value="3">3</option><option value="4">4</option></select>
+        <p class="ls-help" id="ls-workers-help">More than one: separate loops that each work alone, with no subagents.</p></div>
       <div><label class="lbl" for="ls-spend">Spend limit</label>
         <div class="ls-pair"><input class="field glass ls-num" id="ls-spend" type="number" min="1" max="10000" inputmode="numeric" placeholder="none" aria-describedby="ls-spend-help"><span class="sub">rounds</span></div>
-        <p class="ls-help" id="ls-spend-help">Model rounds one launch may use, research and checks included. Leave empty for no limit.</p></div>
+        <p class="ls-help" id="ls-spend-help">Model rounds one launch may use: rounds, subagents and checks. Leave empty for no limit.</p></div>
     </div>
     <label class="ls-check ls-switch"><input type="checkbox" id="ls-keep"> Keep background processes running between rounds</label>
     <label class="ls-check ls-switch" title="One round saying nothing is there is weak evidence: the same question has come back both ways. With this on, the lead stays queued for one more round, which is not shown the first one's reasons, and is closed only if that round rules it out too. It costs a round more on every lead that is ruled out. It holds from the next handoff, with no new launch."><input type="checkbox" id="ls-second"> Give a lead a second round before one round's "ruled out" closes it</label>
@@ -1036,7 +1041,7 @@ function statusLine(p, d) {
   const rounds = lives.map(x => [...d.rounds].reverse().find(r => r.agent === x.agent && r.session === x.session)).filter(Boolean);
   return esc([lives.length ? (paused ? "Loop running, paused" : "Loop running") : paused ? "Loop paused" : "Loop idle",
     rounds.length && "round " + rounds.map(r => r.number).join(", "), lives.length > 1 && `${lives.length} loops`,
-    sp.research && `${plural(sp.research, "round")} spent`, sp.limit && `this launch ${sp.launch} of ${sp.limit}`].filter(Boolean).join(" · "));
+    sp.research && `${plural(sp.research, "round")} spent`, sp.subagents && `${plural(sp.subagents, "subagent")}`, sp.limit && `this launch ${sp.launch} of ${sp.limit}`].filter(Boolean).join(" · "));
 }
 
 /* ---------- Project: the goal, the target and its entries, the rules, the direction, what rounds assumed ---------- */
@@ -1061,13 +1066,15 @@ function stopButtons() {
     `<button class="btn small ${armed ? "danger" : "ghost"}" data-loop-stop data-fk="loop-stop">${armed ? "Yes, stop" : "Stop"}</button>` +
     (armed ? '<button class="btn small ghost" data-loop-stop-cancel data-fk="loop-stop-cancel">Keep running</button>' : "");
 }
-const LOOP_DEFAULTS = { rounds: 4, timeout_min: 0, keep_background: false, workers: 1, spend: 0, second_look: false };
+const LOOP_DEFAULTS = { rounds: 4, timeout_min: 0, keep_background: false, workers: 1, subagents: 4, spend: 0, second_look: false };
 // What a plain "Start loop" will run: the saved settings, then the recipe's own values, then the defaults.
 function plannedRun(p) {
   const loop = p.config.loop && typeof p.config.loop === "object" ? p.config.loop : {}, ids = Object.keys(p.launchers || {});
   const id = loop.recipe && ids.includes(loop.recipe) ? loop.recipe : ids.length === 1 ? ids[0] : "";
   const own = (p.launchers || {})[id] || {}, pick = k => loop[k] ?? own[k] ?? LOOP_DEFAULTS[k];
-  return { id, own, loop, label: own.label || id, model: loop.model || own.model || "", ...Object.fromEntries(Object.keys(LOOP_DEFAULTS).map(k => [k, pick(k)])) };
+  const run = { id, own, loop, label: own.label || id, model: loop.model || own.model || "", ...Object.fromEntries(Object.keys(LOOP_DEFAULTS).map(k => [k, pick(k)])) };
+  if (run.workers > 1 && !("subagents" in loop)) run.subagents = 0;  // loops side by side work alone: there is one coordinator or none
+  return run;
 }
 /* ---------- loop settings: one dialog for everything that shapes a launch (outside #view, so re-renders leave it alone) ---------- */
 let settingsProject = "", settingsSaved = false;
@@ -1085,11 +1092,15 @@ function settingsRecipeChanged() {
   if (!("timeout_min" in loop)) $("#ls-timeout-off").checked = !own.timeout_min;
   if (!("rounds" in loop)) $("#ls-rounds-forever").checked = own.rounds === 0;
   if (!("workers" in loop)) $("#ls-workers").value = String(own.workers ?? 1);
+  if (!("subagents" in loop)) $("#ls-subagents").value = String($("#ls-workers").value > 1 ? 0 : own.subagents ?? LOOP_DEFAULTS.subagents);
   settingsOffChanged();
 }
 function settingsOffChanged() {
   $("#ls-timeout").disabled = $("#ls-timeout-off").checked;
   $("#ls-rounds").disabled = $("#ls-rounds-forever").checked;
+  const side = Number($("#ls-workers").value) > 1;  // loops side by side each work alone
+  if (side) $("#ls-subagents").value = "0";
+  $("#ls-subagents").disabled = side;
 }
 function openSettings(p) {
   settingsProject = p.id;
@@ -1098,6 +1109,7 @@ function openSettings(p) {
     Object.entries(p.launchers || {}).map(([id, x]) => `<option value="${esc(id)}" ${id === r.id ? "selected" : ""}>${esc(x.label || id)}</option>`).join("");
   $("#ls-model").value = loop.model || "";
   $("#ls-workers").value = String(r.workers);
+  $("#ls-subagents").value = String(r.subagents);
   $("#ls-rounds").value = loop.rounds || "";
   $("#ls-rounds-forever").checked = r.rounds === 0;
   $("#ls-timeout").value = loop.timeout_min || "";
@@ -1113,7 +1125,7 @@ function openSettings(p) {
   $("#ls-recipe").focus();
 }
 $("#ls-recipe").addEventListener("change", settingsRecipeChanged);
-for (const id of ["#ls-timeout-off", "#ls-rounds-forever"]) $(id).addEventListener("change", settingsOffChanged);
+for (const id of ["#ls-timeout-off", "#ls-rounds-forever", "#ls-workers"]) $(id).addEventListener("change", settingsOffChanged);
 $("#ls-cancel").addEventListener("click", () => $("#loop-settings").close());
 $("#loop-settings").addEventListener("close", () => {  // back to the bar: Start loop after a save, Settings after a cancel
   const fk = settingsSaved ? "loop-go" : "loop-settings"; settingsSaved = false;
@@ -1126,7 +1138,7 @@ $("#ls-form").addEventListener("submit", async e => {
   const fail = (text, el) => { err.textContent = text; err.hidden = false; el?.focus(); };
   const num = (el, lo, hi) => { const v = el.value.trim(); if (!v) return undefined; const n = Number(v); return Number.isInteger(n) && n >= lo && n <= hi ? n : NaN; };
   const rounds = $("#ls-rounds-forever").checked ? 0 : num($("#ls-rounds"), 1, 500), timeout = $("#ls-timeout-off").checked ? 0 : num($("#ls-timeout"), 1, 1440);
-  const spend = num($("#ls-spend"), 0, 10000) ?? 0, model = $("#ls-model").value.trim(), workers = Number($("#ls-workers").value), keep = $("#ls-keep").checked, second = $("#ls-second").checked;
+  const spend = num($("#ls-spend"), 0, 10000) ?? 0, model = $("#ls-model").value.trim(), workers = Number($("#ls-workers").value), subagents = workers > 1 ? 0 : Number($("#ls-subagents").value), keep = $("#ls-keep").checked, second = $("#ls-second").checked;
   if (Number.isNaN(rounds)) return fail("Rounds must be a whole number from 1 to 500, or Until stopped.", $("#ls-rounds"));
   if (timeout === undefined && !own.timeout_min) return fail("Enter a time limit in minutes, or choose No limit.", $("#ls-timeout"));
   if (Number.isNaN(timeout)) return fail("The time limit must be a whole number of minutes from 1 to 1440, or No limit.", $("#ls-timeout"));
@@ -1138,6 +1150,7 @@ $("#ls-form").addEventListener("submit", async e => {
   if (rounds !== undefined && rounds !== own.rounds) loop.rounds = rounds;
   if (timeout !== undefined && timeout !== (own.timeout_min ?? 0)) loop.timeout_min = timeout;
   if (workers !== (own.workers ?? 1)) loop.workers = workers;
+  if (subagents !== (own.subagents ?? LOOP_DEFAULTS.subagents)) loop.subagents = subagents;
   if (spend !== (own.spend ?? 0)) loop.spend = spend;
   if (keep !== (own.keep_background ?? false)) loop.keep_background = keep;
   if (second !== (own.second_look ?? false)) loop.second_look = second;
@@ -1233,6 +1246,7 @@ function transcriptHTML(text) {
     if (!line.trim()) push("gap", "");
     else if (line.startsWith("[loop] ")) push("loop", /ended badly|cannot reach|could not|unavailable|\berror\b/i.test(line) ? span("t-err", line) : esc(line));
     else if (line.startsWith("[claude] ")) push("sys", esc(line));
+    else if (/^\[s\d+\] /.test(line)) push("sys", esc(line));  // a subagent's line, under its name
     else if ((m = TOOL_CALL.exec(line))) { call = true; push("call", `${esc(m[1])}<span class="t-mark">&gt;</span> <b class="t-tool">${esc(m[2])}</b>${span("t-arg", m[3])}`); }
     else if ((m = /^(\s{2,}\|)( |$)(.*)$/.exec(line))) {
       const cls = /^error:/i.test(m[3]) ? "t-err" : /^\(from .*\)$|^\.\.\. \d+ more lines?$/.test(m[3]) ? "t-dim" : "";
@@ -1322,12 +1336,12 @@ function loopsCard(p, d) {
   }).join("");
   // When nothing runs: what a plain Start loop would run.
   const r = plannedRun(p), planned = !launchers ? `Starting loops here is off. To turn it on, run <code>python3 scripts/hades.py --allow-launch</code>.`
-    : !r.id ? "Choose an agent in Settings to start." : esc([r.label, r.model, r.workers > 1 && `${r.workers} side by side`, r.rounds === 0 ? "until stopped" : plural(r.rounds, "round") + (r.workers > 1 ? " each" : ""),
+    : !r.id ? "Choose an agent in Settings to start." : esc([r.label, r.model, r.workers > 1 && `${r.workers} side by side`, r.subagents > 0 && `a coordinator with up to ${plural(r.subagents, "subagent")} at a time`, r.rounds === 0 ? "until stopped" : plural(r.rounds, "round") + (r.workers > 1 ? " each" : ""),
       r.timeout_min && `${r.timeout_min} min a round`, r.spend && `at most ${r.spend} rounds in all`].filter(Boolean).join(" · "));
-  // What it cost, as the server counts it: model rounds. A refuter's run is one too.
+  // What it cost, as the server counts it: model rounds. A subagent is one, and a refuter's run is one too.
   const sp = p.spent || {}, costed = d.rounds.filter(x => isNum(x.stats?.cost_usd)), done = d.rounds.filter(x => x.state === "Finished").length, bad = d.rounds.filter(x => x.state === "Failed").length;
   const spend = [sp.limit && `This launch: <b>${sp.launch} of ${sp.limit}</b> rounds`,
-    sp.research && `Spent: ${plural(sp.research, "round")}${sp.checking ? `, plus ${plural(sp.checking, "round")} by checks a model runs` : ""}${sp.seconds ? `, ${dur(sp.seconds)} of research` : ""}`
+    sp.research && `Spent: ${plural(sp.research, "round")}${sp.subagents ? `, ${plural(sp.subagents, "subagent")}` : ""}${sp.checking ? `, plus ${plural(sp.checking, "round")} by checks a model runs` : ""}${sp.seconds ? `, ${dur(sp.seconds)} of research` : ""}`
       + `${costed.length ? `, ${usd(costed.reduce((s, x) => s + x.stats.cost_usd, 0))} reported` : ""}, for ${sp.confirmed} confirmed`,
     d.rounds.length && `${plural(done, "round")} finished${bad ? `, <span class="t-err">${bad} failed</span>` : ""}`].filter(Boolean).join(" · ");
   const detailsOpen = S.open.has("loops:" + p.id), quiet = !rows && !tone && !p.launcherError && launchers && r.id;
