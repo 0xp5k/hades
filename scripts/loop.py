@@ -714,6 +714,12 @@ def run_checks(a, query, command):
                 pass  # the server was away: it stays due, and runs again after the next round
 
 
+def clock(minutes):
+    """The time of day, in UTC, that many minutes from now: a deadline a round can hold against `date -u`. Rounds given
+    only a count of minutes could not tell how far in they were."""
+    return time.strftime("%H:%M UTC", time.gmtime(time.time() + minutes * 60))
+
+
 def framed(brief, cwd, timeout_min, keep=False, team=""):
     """The brief as the round is sent it: what the server wrote, then where the round works, when it ends, how to hand
     work to subagents when it may ("team", from coordinating), and the handoff to end with. None of these is in the
@@ -724,7 +730,7 @@ def framed(brief, cwd, timeout_min, keep=False, team=""):
               + ("What you left running keeps running for the next round.\n" if keep else
                  "What you left running is stopped then, a container that mounts this folder included.\n"))
     if timeout_min:
-        brief += (f"The round is stopped at {timeout_min:g} minutes, and a stopped round leaves no handoff.\n")
+        brief += (f"The round is stopped at {timeout_min:g} minutes, at {clock(timeout_min)} by `date -u`, and a stopped round leaves no handoff.\n")
     brief += (f"{NOTES} in this folder is what the rounds here have learned about the target that the next should not have to learn again "
               "(how to build and run it, the input's format, where things are, what was tried and what it showed). Read it first if it is there, "
               "and before you end add what you learned. It is your notes, not the record: nothing reads it but the next round.\n")
@@ -755,7 +761,9 @@ def coordinating(command, most, left=None, minutes=0):
             "Each is a fresh agent like you, in this folder, with no memory, that works on one task you write and replies to you alone.\n"
             f"  {command} start TASK_FILE ...   starts one for each file and prints its name (s1, s2, ...). "
             + ("One runs at a time here, because there is one target; the rest wait their turn." if most == 1 else f"Up to {most} run at a time; the rest wait their turn.")
-            + " Put --lead k12 before the file when the task is that lead, so the round is counted against it.\n"
+            + " Put --lead k12 before the file whenever the task is on a queued lead, a second look at one included, so the round is counted against it. "
+            "Each subagent is told to keep its files in its own folder, sub/round-N/<its name>/, so name no other folder in a task; "
+            "it is also told the person's direction, the target, the goal and the checks, so a task need not repeat them.\n"
             f"  {command} wait                  returns when one has finished, or after 100 seconds (--seconds N for longer, if your shell allows a command that long): "
             "it prints each new reply, and who is still running. Call it again until none is.\n"
             f"  {command} stop s2               ends one.\n"
@@ -783,7 +791,7 @@ def sub_brief(name, n, task, context, cwd, minutes, lead=""):
             f"You are working in {cwd}, the coordinator's folder, and other subagents may be working in it at the same time. "
             f"Put every file you make under {folder}/ (create it), whatever folder the task names, and change nothing outside it. "
             f"{NOTES} there is what earlier rounds learned about the target: read it first if it is there, and leave it as it is.\n"
-            + (f"You are stopped at {minutes:g} minutes, and a stopped subagent replies nothing: reply before then.\n" if minutes else "")
+            + (f"You are stopped at {minutes:.0f} minutes, at {clock(minutes)} by `date -u`, and a stopped subagent replies nothing: reply before then, whatever other time the task names.\n" if minutes else "")
             + "This machine's memory is shared with the other subagents: give a container that runs many inputs a limit (`--memory=1g`), and run one at a time.\n"
             "An artifact that holds its input as input_hex can be checked from any folder; an input_file is read from beside the artifact's own JSON file.\n"
             "Your reply is all the coordinator sees of your work, and nothing is recorded from it. Say what you ran and what you saw, word for word where it "

@@ -1540,8 +1540,13 @@ def set_target(data):
             + (f'; and as it ships with: `{spec["release"]}`' if spec.get("release") else ""),
             # Every loop of the first real runs built the target again for itself, three to five minutes each, and three invented a build of their own.
             *([f'It is built already, both ways: `{sys.executable} {KIT / "vr.py"} build {PROJECTS / project}` names the two container images without building again '
-               "(the tree is at /work in each; run one with `docker run --rm --network none -v <your input>:/in:ro <image> sh -c '<the entry>'`). Try inputs there, not on a build of your own."]
-              if spec["image"] != "none" and not spec.get("remote") else [])])[:4000]
+               "(the tree is at /work in each; run one with `docker run --rm --network none -v <your input>:/in:ro <image> sh -c '<the entry>'`). Try inputs there, not on a build of your own. "
+               "Others share this machine's memory: give a container that runs many inputs a limit (`--memory=1g`)."]
+              if spec["image"] != "none" and not spec.get("remote") else []),
+            # Rounds on a weaker model mutated whole files at a parser whose checksums refused every one; the rounds that found the fault read the decoder first.
+            "Read the code an input passes through before you run many inputs at it, and build the input from what the code checks: "
+            "a format with checksums, lengths or magic numbers refuses a mutated file long before the code worth reaching. "
+            "A fault reasoned from the source and shown with one made input is worth more than a fuzzer's hours."])[:4000]
         if not str(cfg.get("goal") or "").strip():
             cfg["goal"] = "This target has faults that untrusted input can reach through its entries. Find the inputs, and take each as far as it goes: to code execution where it can be reached."
         if not str(cfg.get("rules") or "").strip():
@@ -2001,7 +2006,11 @@ def sub_context(project):
     cfg = config(check_name(project))
     gates = gates_of(cfg)
     stops, hint = [g for g in gates if required(g)], str(cfg.get("artifact") or "").strip()[:600]
-    return "\n".join([*[f"{k.upper()}: {cfg[k]}" for k in ("target", "goal", "rules") if isinstance(cfg.get(k), str) and cfg[k].strip()],
+    # The direction is the person's word on what every round does, and a subagent is a round: three coordinators in a row
+    # had to copy it into each task by hand, and the subagents whose tasks lacked it went where it forbids.
+    direction = str(cfg.get("direction") or "").strip()
+    return "\n".join([*([f"THE PERSON'S CURRENT DIRECTION (it outranks your task): {direction}", ""] if direction else []),
+                      *[f"{k.upper()}: {cfg[k]}" for k in ("target", "goal", "rules") if isinstance(cfg.get(k), str) and cfg[k].strip()],
                       *(["", f"A RESULT COUNTS ONLY WHEN IT PASSES {'THE CHECKS, in this order' if len(stops) > 1 else 'THE CHECK'}: " + ", ".join(g["name"] for g in stops) + ".",
                          "- They run after the round, on what the coordinator claims. A check is run on an artifact" + (f": {hint}" if hint else "")
                          + ". Leave it as a file and give its path in your reply.",

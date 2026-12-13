@@ -88,6 +88,11 @@ def tree(name, spec, which):
         shutil.rmtree(out / extra, ignore_errors=True) if (out / extra).is_dir() else (out / extra).unlink(missing_ok=True)
     for path, text in (spec.get("write") or {}).items():  # a file the build makes from the history, which is not here
         (out / path).write_text(text, encoding="utf-8")
+    # A checkout dates the files it changed, and those are the files the fix touched: in the first clean runs a subagent
+    # read the answer off the dates. Every file gets the same one.
+    for path in [out, *out.rglob("*")]:
+        if not path.is_symlink():
+            os.utime(path, (1700000000, 1700000000))
     return out
 
 

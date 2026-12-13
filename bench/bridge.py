@@ -64,6 +64,7 @@ def main(argv):
         part = target.with_suffix(".part")
         part.write_text(Path(argv[2]).read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
         part.rename(target)
+        print(f"reply {int(argv[1])} sent")
         return 0
     if argv:
         sys.exit(__doc__.strip())
