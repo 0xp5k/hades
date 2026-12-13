@@ -13,6 +13,11 @@ reply file. This program then prints it and ends, and the loop goes on as after 
 The spool is BENCH_SPOOL (default ~/.hades/bench-spool). Write the reply to a temporary name and rename it, so a
 half-written one is never read. `bridge.py next` prints the oldest brief that has no reply (waiting up to BENCH_WAIT
 seconds, default 540, for one to arrive) and `bridge.py reply <n> <file>` answers it.
+
+When a round is a coordinator, its subagents are runs of this same recipe, so their briefs arrive while the round's
+own agent is still working. Several agents can then wait side by side: `bridge.py take <n>` is `next` for one of
+them. It marks the brief it prints as taken (spool/<m>.taken), so no two agents get the same one, and prints `done`
+once brief <n>, the coordinator's own, has its reply.
 """
 import os
 import sys
@@ -34,6 +39,25 @@ def main(argv):
             time.sleep(2)
         for p in pending()[:1]:
             print(f"{p.stem}\t{p}\t{p.with_suffix('.cwd').read_text().strip()}")
+        return 0
+    if argv[:1] == ["take"] and len(argv) == 2:
+        own = SPOOL / f"{int(argv[1])}.reply"
+        deadline = time.time() + float(os.environ.get("BENCH_WAIT", "540"))
+        while time.time() < deadline:
+            if own.exists():
+                print("done")
+                return 0
+            for p in pending():
+                if p.stem == own.stem:  # the coordinator's own brief is not a task
+                    continue
+                try:
+                    open(p.with_suffix(".taken"), "x").close()
+                except FileExistsError:
+                    continue
+                print(f"{p.stem}\t{p}\t{p.with_suffix('.cwd').read_text().strip()}")
+                return 0
+            time.sleep(2)
+        print("none yet")
         return 0
     if argv[:1] == ["reply"] and len(argv) == 3:
         target = SPOOL / f"{int(argv[1])}.reply"

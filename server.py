@@ -1511,7 +1511,7 @@ def set_target(data):
                             "Answer 'known' only if you opened a report or commit that describes it, and give its URL. A different fault in the same function is "
                             "not the same fault. If you searched and found none, it stands; say what you searched for. The verdict is known or stands, never refuted."}] if text("upstream") else [])]
         cfg["lock"], cfg["agent_files"] = ["target.json", "src"], "src"  # the copy each loop starts with, in the project's folder
-        cfg["artifact"] = ('a JSON file: {"entry": "' + "|".join(entries) + '", "input_hex": "..."} ("input_text" or "input_file" may stand in for "input_hex"); '
+        cfg["artifact"] = ('a JSON file: {"entry": "' + "|".join(entries) + '", "input_hex": "..."} ("input_text", or "input_file": a path beside the artifact\'s own JSON file, may stand in for "input_hex"); '
                            'for the executes check add "exploit_hex" (or "exploit_text", "exploit_file"): an input through the same entry that makes the target, '
                            f'built as it ships, start the program at {win}' + (" on the target machine" if spec.get("lab") else f' on {spec["remote"]}' if spec.get("remote") else "")
                            + "; on the sanitizer build the exploit must show the same fault as the input")

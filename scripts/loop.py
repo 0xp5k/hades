@@ -739,7 +739,8 @@ def framed(brief, cwd, timeout_min, keep=False, team=""):
 
 SUB = Path(__file__).with_name("sub.py")
 LINGER = 300  # seconds a subagent still running is given after its coordinator's reply has ended
-LATE = "REPLY.md"  # where such a subagent's reply is kept, in its own folder
+LATE = "REPLY.md"  # where every subagent's reply is kept whole, in its own folder: the coordinator is handed only the end of a long one
+UNTOLD = "UNTOLD"  # beside it when the coordinator never saw the reply: the next round is pointed at those
 MOST_SUBS = 24  # in one round, however many run at a time: a round that starts more than this is not coordinating
 REPLY = 12000  # characters of a subagent's reply the coordinator is handed: the end of it, where the findings are
 
@@ -768,7 +769,8 @@ def coordinating(command, most, left=None, minutes=0):
             "an input for it has settled nothing, and goes back on Leads.\n"
             "Do not end your reply while a subagent is running: what it would have said is lost to this round. Call wait until none is"
             + (f", and start nothing in the last ten minutes of your {minutes:g}" if minutes else "") + ". wait also says how long the round has left. "
-            "A subagent still running when your reply ends is given a few minutes to finish; its reply is then saved under sub/ for the next round to read, "
+            "Each reply is also kept whole in the subagent's folder, sub/round-N/<name>/REPLY.md. A subagent's result is not in the record until it is on your Results line: "
+            "run the checks on its artifact yourself and claim it. A subagent still running when your reply ends is given a few minutes to finish; its reply is then saved under sub/ for the next round to read, "
             "and is recorded nowhere.\n")
 
 
@@ -779,10 +781,12 @@ def sub_brief(name, n, task, context, cwd, minutes, lead=""):
             + (context.strip() + "\n\n" if context.strip() else "")
             + "YOUR TASK" + (f" (lead [{lead}])" if lead else "") + "\n" + task.strip() + "\n\n"
             f"You are working in {cwd}, the coordinator's folder, and other subagents may be working in it at the same time. "
-            f"Put every file you make under {folder}/ (create it), and change nothing outside it. "
+            f"Put every file you make under {folder}/ (create it), whatever folder the task names, and change nothing outside it. "
             f"{NOTES} there is what earlier rounds learned about the target: read it first if it is there, and leave it as it is.\n"
             + (f"You are stopped at {minutes:g} minutes, and a stopped subagent replies nothing: reply before then.\n" if minutes else "")
-            + "Your reply is all the coordinator sees of your work, and nothing is recorded from it. Say what you ran and what you saw, word for word where it "
+            + "This machine's memory is shared with the other subagents: give a container that runs many inputs a limit (`--memory=1g`), and run one at a time.\n"
+            "An artifact that holds its input as input_hex can be checked from any folder; an input_file is read from beside the artifact's own JSON file.\n"
+            "Your reply is all the coordinator sees of your work, and nothing is recorded from it. Say what you ran and what you saw, word for word where it "
             "matters (the command, the first lines of the fault), the path of each file worth keeping, and what you did not get to. "
             "Not finding a way is not showing there is none: say which it was.\n")
 
@@ -929,7 +933,17 @@ class Subs:
                 return
             stats = {"seconds": round(time.time() - job["began"], 1), **stats}
             reply = COLOUR.sub("", output).strip()
-            self.end(job, "the round ended" if self.closed else code, ("... " if len(reply) > REPLY else "") + reply[-REPLY:], stats)
+            saved = ""
+            if reply:  # whole, where the coordinator and the next round can read it: wait hands over only the end of a long one
+                try:
+                    folder = Path("sub") / f"round-{self.n}" / name
+                    folder.mkdir(parents=True, exist_ok=True)
+                    (folder / LATE).write_text(reply + "\n", encoding="utf-8")
+                    saved = f"\n(the whole reply is in {folder.as_posix()}/{LATE})" if len(reply) > REPLY else ""
+                except OSError:
+                    pass
+            reply = ("... " if len(reply) > REPLY else "") + reply[-REPLY:] + saved
+            self.end(job, "the round ended" if self.closed else code, reply, stats)
             say(self.a, f"Subagent {name} " + ("stopped: the round ended" if self.closed else "finished (exit 0)" if code == 0 else f"ended badly ({code})"), stats=stats)
 
     def wait(self, seconds=100, ids=()):
@@ -993,7 +1007,9 @@ class Subs:
                     try:
                         folder = Path("sub") / f"round-{self.n}" / job["id"]
                         folder.mkdir(parents=True, exist_ok=True)
-                        (folder / LATE).write_text(job["reply"] + "\n", encoding="utf-8")
+                        if not (folder / LATE).exists():
+                            (folder / LATE).write_text(job["reply"] + "\n", encoding="utf-8")
+                        (folder / UNTOLD).write_text("", encoding="utf-8")
                         job["told"] = True
                     except OSError:
                         pass
@@ -1138,9 +1154,11 @@ def run_loop():
                 os.chmod(client, 0o644)
             subs = Subs(a, n, command, live, None, a.subagents, limit(a.timeout_min * 60), context, query, lead)
             reach = [sys.executable if os.name == "nt" else "python3", client, subs.url]
-            late = sorted(str(p) for p in Path("sub").glob(f"round-{n - 1}/*/{LATE}")) if n > 1 else []
+            late = sorted(str(p.with_name(LATE)) for p in Path("sub").glob(f"round-{n - 1}/*/{UNTOLD}")) if n > 1 else []
+            room = left(query)  # asked before this round is counted, and this round is one of them
             brief = framed(brief, os.getcwd(), a.timeout_min, a.keep_background,
-                           coordinating(subprocess.list2cmdline(reach) if os.name == "nt" else shlex.join(reach), a.subagents, left(query), a.timeout_min)
+                           coordinating(subprocess.list2cmdline(reach) if os.name == "nt" else shlex.join(reach), a.subagents,
+                                        None if room is None else max(0, room - 1), a.timeout_min)
                            + ("Subagents of your last round replied after it had ended. Nothing of what they said is recorded; read it before you hand the same work out again: "
                               + ", ".join(late) + "\n" if late else ""))
         else:
