@@ -761,7 +761,8 @@ def coordinating(command, most, left=None, minutes=0):
             "Each is a fresh agent like you, in this folder, with no memory, that works on one task you write and replies to you alone.\n"
             f"  {command} start TASK_FILE ...   starts one for each file and prints its name (s1, s2, ...). "
             + ("One runs at a time here, because there is one target; the rest wait their turn." if most == 1 else f"Up to {most} run at a time; the rest wait their turn.")
-            + " Put --lead k12 before the file whenever the task is on a queued lead, a second look at one included, so the round is counted against it. "
+            + " Put --lead k12 before the file whenever the task is on a queued lead, a second look at one included, so the round is counted against it; "
+            "--lead goes with one file, so start tasks on different leads with one start call each. "
             "Each subagent is told to keep its files in its own folder, sub/round-N/<its name>/, so name no other folder in a task; "
             "it is also told the person's direction, the target, the goal and the checks, so a task need not repeat them.\n"
             f"  {command} wait                  returns when one has finished, or after 100 seconds (--seconds N for longer, if your shell allows a command that long): "

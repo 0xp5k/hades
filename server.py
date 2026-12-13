@@ -1993,8 +1993,11 @@ def brief(project, agent):
 def check_lines(project, cfg, gates):
     """One line for each of the project's checks, as a round is told them, and how to try an artifact on the lab machine when there is one."""
     lab = target_spec(project).get("lab")
+    # A round started through sudo, or by anything that does not hand it this server's environment, has no way to know the
+    # port: on another port than the usual one every distinct a round ran for itself said it could not reach the server.
+    here = f"PROJECT_VIEW_URL=http://127.0.0.1:{PORT} " if PORT != 8765 and not WINDOWS else ""
     also = lambda g: "" if required(g) else "(an extra check: it runs only on what passed the checks above, and does not decide whether a result counts) "
-    return [*[f'- {g["name"]}: ' + also(g) + (shown([fill(part, project) for part in g["command"]]) + ("" if any("{artifact}" in part for part in g["command"]) else " <artifact>")
+    return [*[f'- {g["name"]}: ' + also(g) + (here + shown([fill(part, project) for part in g["command"]]) + ("" if any("{artifact}" in part for part in g["command"]) else " <artifact>")
                                              if "command" in g else "a separate round that sees only your claim and tries to refute it. It is told: " + g["refute"]) for g in gates],
             *([f'- To run an artifact against {lab} the way the checks run it against the target: ' + shown([fill(part, project) for part in ("{python}", "{kit}/vr.py", "try", "{project}")]) + " <artifact>"]
               if lab and any("vr.py" in part for g in gates for part in g.get("command", [])) else [])]
