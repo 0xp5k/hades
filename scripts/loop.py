@@ -455,13 +455,13 @@ def run_harness(args, brief, timeout, env=None, keep=False, cwd=None, show=None,
 
 
 STREAM = ["--output-format", "stream-json", "--include-partial-messages", "--verbose"]
-HANDOFF = """When you finish, end your final response with this block. It is saved as your only memory of this round and recorded on the page for you, so you do not need to report anything else.
-Handoff: <what you did and what you observed, in a few sentences>
-Results: <one line per result you are claiming, the strongest first and at most 8, or "none">
-Ruled out: <one line per approach this round tested and saw fail, with what you ran or read that showed it, or "none". Not finding a way is not ruling it out: an approach that only looks impossible goes on Leads, with what you would try next. Something that turned out to be already known goes here too, with the reference>
-Assumed: <anything only the person could have decided: the cautious choice you made instead, and why, or "none">
-Leads: <one line per new place worth looking, most promising first, each with its quickest test and a score: [score: 4] direct evidence, [score: 3] plausible, [score: 1] a long shot; or "none">
-Next: <the single most useful next step>"""
+HANDOFF = """End your final reply with this block: only it is recorded, and a reply without it records nothing. One item per line, at most 8 under a label. A line that starts with a listed id, like [k12], is about that lead or claim: a Results line claims it, a Ruled out line closes it, a Leads line re-scores a queued lead.
+Handoff: <what you did and saw, in a few sentences>
+Results: <each result you claim, or "none">
+Ruled out: <each approach you tested and saw fail, with what showed it, or "none">
+Assumed: <each thing you decided in the person's place, or "none">
+Leads: <each place to look, ending with [score: N], the rounds it is worth, 1 to 4, or "none">
+Next: <one step>"""
 
 
 def streams(command):
@@ -724,16 +724,12 @@ def framed(brief, cwd, timeout_min, keep=False, team=""):
     """The brief as the round is sent it: what the server wrote, then where the round works, when it ends, how to hand
     work to subagents when it may ("team", from coordinating), and the handoff to end with. None of these is in the
     record, and each changes what a round should do."""
-    brief += (f"\nYou are working in {cwd}. It persists: earlier rounds' files are here, the next round starts from what you leave "
-              "(programs included), and the checks run here on the path you name, so never overwrite an earlier artifact.\n")
-    brief += ("The round is over when your reply ends: nothing wakes you again, and a reply without the block below records nothing. "
-              + ("What you left running keeps running for the next round.\n" if keep else
-                 "What you left running is stopped then, a container that mounts this folder included.\n"))
+    brief += (f"\nYou are working in {cwd}. It persists between rounds, and the checks run here on the path you name: never overwrite an earlier artifact. "
+              f"{NOTES} in this folder is the rounds' own notes on the target, read by nothing but the next round.\n")
+    brief += ("What you leave running keeps running for the next round.\n" if keep else
+              "What you leave running is stopped when your reply ends, containers that mount this folder included.\n")
     if timeout_min:
         brief += (f"The round is stopped at {timeout_min:g} minutes, at {clock(timeout_min)} by `date -u`, and a stopped round leaves no handoff.\n")
-    brief += (f"{NOTES} in this folder is what the rounds here have learned about the target that the next should not have to learn again "
-              "(how to build and run it, the input's format, where things are, what was tried and what it showed). Read it first if it is there, "
-              "and before you end add what you learned. It is your notes, not the record: nothing reads it but the next round.\n")
     return brief + (("\n" + team) if team else "") + "\n\n" + HANDOFF
 
 
@@ -753,51 +749,33 @@ REPLY = 12000  # characters of a subagent's reply the coordinator is handed: the
 
 def coordinating(command, most, left=None, minutes=0):
     """What a coordinator is told about its subagents. "command" is how it reaches the loop, as it would type it. "left" is
-    how many model rounds the launch may still start (None: no limit), and "minutes" the round's own time limit."""
+    how many model rounds the launch may still start (None: no limit). "minutes", the round's own time limit, is no longer said here: framed says it."""
     budget = ("" if left is None else
-              f"The launch may start {left} more model round{'' if left == 1 else 's'}, and each subagent is one: a start past that is refused. " if left > 0 else
-              "The launch has no model rounds left, so no subagent can start this round: work alone. ")
-    return (f"YOU ARE THE COORDINATOR. Only you are in the loop: your handoff is all that is recorded of this round. You may hand work to subagents. "
-            "Each is a fresh agent like you, in this folder, with no memory, that works on one task you write and replies to you alone.\n"
+              f"The launch may start {left} more model round{'' if left == 1 else 's'}, and each subagent is one: a start past that is refused.\n" if left > 0 else
+              "The launch has no model rounds left: no subagent can start this round.\n")
+    return ("YOU ARE THE COORDINATOR. You may hand tasks to subagents: fresh agents in this folder, with no memory, each on one task file you write. "
+            "Each is told the person's direction, the target, the goal and the checks, and nothing else of this brief, and keeps its files in sub/round-N/<its name>/.\n"
             f"  {command} start TASK_FILE ...   starts one for each file and prints its name (s1, s2, ...). "
-            + ("One runs at a time here, because there is one target; the rest wait their turn." if most == 1 else f"Up to {most} run at a time; the rest wait their turn.")
-            + " Put --lead k12 before the file whenever the task is on a queued lead, a second look at one included, so the round is counted against it; "
-            "--lead goes with one file, so start tasks on different leads with one start call each. "
-            "Each subagent is told to keep its files in its own folder, sub/round-N/<its name>/, so name no other folder in a task; "
-            "it is also told the person's direction, the target, the goal and the checks, so a task need not repeat them.\n"
-            f"  {command} wait                  returns when one has finished, or after 100 seconds (--seconds N for longer, if your shell allows a command that long): "
-            "it prints each new reply, and who is still running. Call it again until none is.\n"
+            + ("One runs at a time here; the rest wait." if most == 1 else f"Up to {most} run at a time; the rest wait.")
+            + " --lead k12 before the file counts that subagent's round against that lead, and goes with one file per start call.\n"
+            f"  {command} wait                  returns when one has finished, or after 100 seconds (--seconds N for longer): "
+            "it prints each new reply, who is still running, and how long the round has left.\n"
             f"  {command} stop s2               ends one.\n"
-            "A subagent is told the target, the goal and the checks, and nothing else of this brief, so write each task to stand alone: where to look, "
-            "what would settle it, what is already known. Each costs a model round. Use them where the work divides: several leads at the same time, "
-            "a long dig that would fill your own context, a fresh attempt to break a claim before you make it. What one replies is its word and nothing more: "
-            "nothing of it is recorded or checked until you put it on your own Results, Ruled out or Leads lines, so run what it left before you claim it.\n"
-            # Each line below answers something the first real runs lost model rounds to.
-            + budget + "Give each subagent a different place: one queued lead each, named with --lead, and no two on the same file "
-            "unless a claim there already passed the checks. A lead is ruled out only by a subagent that reached the code it names: one that could not build "
-            "an input for it has settled nothing, and goes back on Leads.\n"
-            "Do not end your reply while a subagent is running: what it would have said is lost to this round. Call wait until none is"
-            + (f", and start nothing in the last ten minutes of your {minutes:g}" if minutes else "") + ". wait also says how long the round has left. "
-            "Each reply is also kept whole in the subagent's folder, sub/round-N/<name>/REPLY.md. A subagent's result is not in the record until it is on your Results line: "
-            "run the checks on its artifact yourself and claim it. A subagent still running when your reply ends is given a few minutes to finish; its reply is then saved under sub/ for the next round to read, "
-            "and is recorded nowhere.\n")
+            + budget
+            + "Nothing a subagent replies is recorded: only your own Results, Ruled out and Leads lines are. Each reply is kept whole in sub/round-N/<name>/REPLY.md. "
+            "A subagent still running when your reply ends is given a few minutes more; its reply is then saved there, and this round does not see it.\n")
 
 
 def sub_brief(name, n, task, context, cwd, minutes, lead=""):
     """What a subagent is sent: who it is, what a round is told of the target and its checks, the coordinator's task, and where it works."""
     folder = f"sub/round-{n}/{name}"
-    return (f"You are a subagent. The coordinator of round {n} wrote the task below, and your final reply goes to it and to nobody else.\n\n"
+    return (f"You are a subagent. Your final reply goes to the coordinator of round {n} alone: it is all the coordinator sees of your work, and nothing is recorded from it.\n\n"
             + (context.strip() + "\n\n" if context.strip() else "")
             + "YOUR TASK" + (f" (lead [{lead}])" if lead else "") + "\n" + task.strip() + "\n\n"
-            f"You are working in {cwd}, the coordinator's folder, and other subagents may be working in it at the same time. "
+            f"You are working in {cwd}, the coordinator's folder, which other subagents share, as they do this machine's memory. "
             f"Put every file you make under {folder}/ (create it), whatever folder the task names, and change nothing outside it. "
-            f"{NOTES} there is what earlier rounds learned about the target: read it first if it is there, and leave it as it is.\n"
-            + (f"You are stopped at {minutes:.0f} minutes, at {clock(minutes)} by `date -u`, and a stopped subagent replies nothing: reply before then, whatever other time the task names.\n" if minutes else "")
-            + "This machine's memory is shared with the other subagents: give a container that runs many inputs a limit (`--memory=1g`), and run one at a time.\n"
-            "An artifact that holds its input as input_hex can be checked from any folder; an input_file is read from beside the artifact's own JSON file.\n"
-            "Your reply is all the coordinator sees of your work, and nothing is recorded from it. Say what you ran and what you saw, word for word where it "
-            "matters (the command, the first lines of the fault), the path of each file worth keeping, and what you did not get to. "
-            "Not finding a way is not showing there is none: say which it was.\n")
+            f"{NOTES} there is earlier rounds' notes on the target.\n"
+            + (f"You are stopped at {minutes:.0f} minutes, at {clock(minutes)} by `date -u`, whatever time the task names, and a stopped subagent replies nothing.\n" if minutes else ""))
 
 
 class SubScreen(Screen):
@@ -1168,7 +1146,7 @@ def run_loop():
             brief = framed(brief, os.getcwd(), a.timeout_min, a.keep_background,
                            coordinating(subprocess.list2cmdline(reach) if os.name == "nt" else shlex.join(reach), a.subagents,
                                         None if room is None else max(0, room - 1), a.timeout_min)
-                           + ("Subagents of your last round replied after it had ended. Nothing of what they said is recorded; read it before you hand the same work out again: "
+                           + ("Subagents of your last round replied after it had ended, and nothing of what they said is recorded: "
                               + ", ".join(late) + "\n" if late else ""))
         else:
             brief = framed(brief, os.getcwd(), a.timeout_min, a.keep_background)

@@ -142,7 +142,7 @@ def check(directory):
             assert config(project)["direction"] == steer
             text = brief(project)
             assert text.startswith("THE PERSON'S CURRENT DIRECTION") and text.splitlines()[1] == steer, text[:300]
-            assert "outranks your own choice of next step" in text
+            assert "it outranks everything below" in text
         refused("/api/project", {"project": "plain", "direction": "x" * 4001})
         refused("/api/project", {"project": "plain", "direction": 5})
         call("/api/project", {"project": "plain", "direction": ""})
@@ -177,17 +177,17 @@ def check(directory):
             refused("/api/events", {"project": project, "type": "research", "id": "len", "priority": True})  # an agent's partial update
             # A focused round is given one lead: the oldest open one. The rest are titles; a claim the person marked says so.
             text = brief(project)
-            begin = text.partition("A PLACE TO START (round 1 of 3 on it)")[2]
-            assert "- [old] Older lead" in begin and "Next test: Fuzz the footer" in begin, text
-            assert "start your Next line with [old]" in begin and "settled one way" not in begin and "no other loop" not in text, begin  # how to settle it by id is said once, above
+            begin = text.partition("A PLACE TO START\n")[2]
+            assert "round 1 of" not in text and "- [old] Older lead" in begin and "Next test: Fuzz the footer" in begin, text
+            assert "A Next line that starts with [old]" in begin and "do not name it" not in text and "settled one way" not in begin and "no other loop" not in text, begin  # how to settle it by id is said once, above
             assert "Work as if this frame pays off" not in text  # nothing here can say no, so nothing is assumed
             assert "- [new] Newest lead" in text.partition("ALSO QUEUED")[2].partition("RULED OUT")[0], text
-            assert "- [len] Header length is trusted (the person's priority)" in text.partition("CLAIMED (another round's word")[2].partition("ALSO QUEUED")[0], text
+            assert "- [len] Header length is trusted (the person's priority)" in text.partition("CLAIMED (nothing checks it)")[2].partition("ALSO QUEUED")[0], text
             assert "Footer overflows" not in text.partition("RULED OUT")[0]
             plan = call(f"/api/brief?project={project}&agent=a1&as=json")
             assert plan["lead"] == "old" and plan["brief"] == text
             ev(id="new", priority=True, source="you")  # Pursue: the person's mark goes to the front
-            marked = brief(project).partition("A PLACE TO START (round 1 of 3 on it; the person marked it: start here)")[2]
+            marked = brief(project).partition("A PLACE TO START (the person put it first)")[2]
             assert "- [new] Newest lead" in marked, brief(project)
             ev(id="new", priority=False, source="you")
         ev = lambda **k: call("/api/events", {"project": "plain", "type": "research", **k})
@@ -198,11 +198,11 @@ def check(directory):
 
         # 1. The brief asks for the work and the handoff only: no commands to run, nothing to report.
         lean = brief("lean")
-        for expected in ("RULED OUT (each is one round's finding", "- Footer overflows (why: footer is bounds-checked)",
-                         "Next test: Fuzz the footer", "This round is yours: go where you think the most is to be found. The end of this brief names a place to start if nothing better calls; what you do not get to goes on Leads lines.", "Nobody is watching.",
-                         "every result you report is a claim", "TARGET: parser.c", "RULES: Stay local."):
+        for expected in ("RULED OUT (one round's word each)", "- Footer overflows (why: footer is bounds-checked)",
+                         "Next test: Fuzz the footer", "every result you report is a claim", "TARGET: parser.c", "RULES: Stay local."):
             assert expected in lean, (expected, lean)
-        for absent in ("POST", "curl", "http://", "checker", "verifier", "task"):
+        # Nothing on how to work or what is worth more: a round is told facts it cannot work out alone.
+        for absent in ("POST", "curl", "http://", "checker", "verifier", "task", "This round is yours", "Nobody is watching", "RANK THE FILES", "FILES NOBODY HAS LOOKED AT", "worth more"):
             assert absent not in lean, (absent, lean)
         assert len(lean.splitlines()) < 50, len(lean.splitlines())
 
@@ -288,7 +288,7 @@ def check(directory):
         call("/api/events", {"project": "lean", "type": "research", "id": crash["id"], "status": "contradicted", "source": "you"})
         dropped = next(t for t in call("/api/research?project=lean") if t["id"] == crash["id"])
         assert dropped["status"] == "contradicted" and dropped["text"] == crash["text"] and dropped["agent"] == "a1"
-        assert "- Parser crashes on empty input" in brief("lean", "a2").split("RULED OUT (each is")[1]
+        assert "- Parser crashes on empty input" in brief("lean", "a2").split("RULED OUT (one round's")[1]
         call("/api/events", {"project": "lean", "type": "research", "id": crash["id"], "status": "open", "source": "you"})
         assert next(t for t in call("/api/research?project=lean") if t["id"] == crash["id"])["status"] == "open"
         refused("/api/events", {"project": "lean", "type": "research", "id": crash["id"], "status": "gone", "source": "you"})
@@ -473,12 +473,10 @@ def check(directory):
 
             # There is no round style to set. With nothing queued a round widens; with a lead queued it settles that lead.
             wide = brief("style", "solo")
-            for expected in ("Nothing is queued, so this round is yours", "however you see fit", "Leads lines"):
-                assert expected in wide, (expected, wide)
-            assert "A PLACE TO START" not in wide and call("/api/brief?project=style&agent=solo&as=json")["lead"] is None
+            assert "A PLACE TO START" not in wide and "ALSO QUEUED" not in wide and "this round is yours" not in wide and call("/api/brief?project=style&agent=solo&as=json")["lead"] is None
             queued = call("/api/leads", {"project": "style", "leads": [{"text": "the tokenizer on nested brackets", "score": 2, "next": "time a deep input"}]})["added"]
             narrow = brief("style", "solo")
-            assert "This round is yours: go where" in narrow and "Nothing is queued" not in narrow and f"- [{queued[0]}] the tokenizer" in narrow.partition("A PLACE TO START (round 1 of 2 on it)")[2]
+            assert "This round is yours" not in narrow and f"- [{queued[0]}] the tokenizer" in narrow.partition("A PLACE TO START\n")[2] and narrow.count(f"[{queued[0]}] the tokenizer") == 1
             call("/api/project", {"project": "style", "loop": {"recipe": "bare"}})
             out = launch("style")
             assert out["started"] == ["bare-1"] and "style" not in out["settings"], out
@@ -588,7 +586,7 @@ def check(directory):
             for expected in ("PASSES THE CHECKS, in this order: reproduces, distinct.", "- not reported: (an extra check", "- executes: (an extra check", '{"entry": "cli", "input_hex": "..."}', 'add "exploit_hex"', "Code execution is the target starting /tmp/hades-win",
                              "TARGET: libparse 1.2 (https://example.org/issues): the source tree your working folder starts as a copy of.\nUntrusted input reaches it only through these entries", "\n- cli: `./tool /in`\n", "(not in harness.c)",
                              "\nBuilt in the gcc:14 container image with: `make CFLAGS=-fsanitize=address`\n",
-                             "lib/parse.c: 80 lines", "A PLACE TO START (round 1 of 1 on it"):
+                             "lib/parse.c: 80 lines", "A PLACE TO START\n", "It is built already, both ways"):
                 assert expected in text, (expected, text)
             assert "{kit}" not in text and "{project}" not in text and str(home.resolve()) in text and all(re.search(rf"vr\.py['\"]? {gate} ", text) for gate in ("reproduces", "distinct", "executes"))
             due = call("/api/events", {"project": "aimed", "type": "research", "status": "supported", "text": "parse overflows", "artifact": "poc.json", "agent": "a1"})["id"]
@@ -689,7 +687,7 @@ def check_units():
                 first, second = now[lead["first lead"]], now[lead["second lead"]]
                 assert (first["status"], first["text"], first["found_in"], first["priority"]) == ("supported", "it holds", "first lead", True), first
                 assert (second["status"], second["conditions"], second["text"]) == ("contradicted", "a guard stops it", "second lead"), second
-                listed = [line for line in server.brief("s", "b").partition("CLAIMED (another round's word")[2].partition("RULED OUT")[0].splitlines() if line.startswith("- [")]
+                listed = [line for line in server.brief("s", "b").partition("CLAIMED (nothing checks it)")[2].partition("RULED OUT")[0].splitlines() if line.startswith("- [")]
                 assert listed == [f"- [{lead['first lead']}] it holds (the person's priority)"], listed
                 # An id in the middle of a line is prose, not a settlement; a marker in the middle of a line is not the Handoff.
                 note(f"Handoff: x\nResults:\n- Unlike the idea in [{lead['first lead']}], the decoder leaks\nRuled out:\n- trusting the previous handoff: it was stale\nNext: y", 3)
@@ -730,7 +728,7 @@ def check_units():
                 write = lambda cfg: (Path(home) / "c" / "project.json").write_text(json.dumps(cfg))
                 write({"goal": "g", "checks": []})
                 assert server.public_config("c")["checks"] == [] and server.public_config("c")["fingerprint"] == "" and server.gates_pending("c") == {"pending": []}
-                assert "Nothing re-checks your results" in server.brief("c", "a")
+                assert "This project has no checks" in server.brief("c", "a")
                 for bad in ("replay", {"name": "x"}, [{"command": "true"}], [{"name": "a b!", "command": "true"}], [{"name": "x", "command": []}],
                             [{"name": "x", "command": "unclosed 'quote"}], [{"name": "x", "refute": "  "}], [5]):
                     write({"goal": "g", "checks": bad})
@@ -753,10 +751,10 @@ def check_units():
                 assert server.public_config("c")["fingerprint"] == seal and server.config("c")["goal"] == "g2" and "summary" not in server.config("c")
                 text = server.brief("c", "a")
                 for expected in ("A RESULT COUNTS ONLY WHEN IT PASSES THE CHECKS, in this order: reproduces, default config, not known.",
-                                 "- reproduces: python3 ", "--strict <artifact>", "- default config: sh ", "default.sh", "{artifact}", "to name what should be checked: a file holding the input. A command check cannot run without one.",
+                                 "- reproduces: python3 ", "--strict <artifact>", "- default config: sh ", "default.sh", "{artifact}", "on each Results line that ends with [check: <artifact>]: a file holding the input. A command check cannot run without one.",
                                  "- not known: a separate round that sees only your claim and tries to refute it.", "The checks and what they read are not yours to edit"):
                     assert expected in text, (expected, text)
-                assert "Nothing re-checks" not in text
+                assert "has no checks" not in text
                 note = lambda body, n, **data: server.ingest({"project": "c", "type": "note", "key": f"Round {n}", "agent": "a", "body": body,
                                                               **({"data": data} if data else {})})
                 note("Handoff: x\nResults:\n- Lemma one holds [check: one.bin]\n- Lemma two holds [check:  two.bin ]\n"
@@ -817,16 +815,16 @@ def check_units():
                 now = {n["id"]: n for n in server.research("c")}
                 assert (now[one["id"]]["standing"], now[one["id"]]["state"], now[one["id"]]["lead"]) == (3, "confirmed", False) and server.gates_pending("c") == {"pending": []}
                 text = server.brief("c", "a")
-                settled, refused = text.partition("CONFIRMED (passed every required check")[2].partition("CLAIMED, BUT DID NOT PASS A CHECK")[::2]
+                settled, refused = text.partition("CONFIRMED (to take one further")[2].partition("CLAIMED, BUT DID NOT PASS A CHECK")[::2]
                 assert f"- [{one['id']}] Lemma one holds (artifact: one.bin)" in settled, text
                 # A stopped claim is not queued: any round may repair it from the list. The person's mark gives it a round of its own.
-                assert "A PLACE TO START" not in text and f"- [{two['id']}] Lemma two holds" in refused and "(repair one and claim it again, or rule it out)" in text
+                assert "A PLACE TO START" not in text and f"- [{two['id']}] Lemma two holds" in refused and "(a Results or Ruled out line that starts with its id claims it again or closes it)" in text
                 server.ingest({"project": "c", "type": "research", "id": two["id"], "source": "you", "priority": True})
                 text = server.brief("c", "a")
-                begin = text.partition("A PLACE TO START (round 1 of 3 on it; the person marked it: start here)")[2]
+                begin = text.partition("A PLACE TO START (the person put it first)")[2]
                 assert f"- [{two['id']}] Lemma two holds" in begin and "It is a claim that did not pass a check." in begin and "Did not pass reproduces (said no) on two.bin:" in begin, text
-                assert "no fault" in begin and "rule it out; do not reword it" in begin
-                assert f"start your Next line with [{two['id']}]" in begin and "[check: <artifact>]" not in begin and text.count("[check: <artifact>]") == 1  # said once, with the checks
+                assert "no fault" in begin and "do not reword it" not in text
+                assert f"A Next line that starts with [{two['id']}]" in begin and "[check: <artifact>]" not in begin and text.count("[check: <artifact>]") == 1  # said once, with the checks
                 assert f"- [{loose['id']}] It looks true for n < 100" in text.partition("CLAIMED, NOT YET THROUGH THE CHECKS")[2]
                 # The person's marks are few: first in the queue, a score, a status. Checking a result is the checks' work, not theirs.
                 mark = lambda **k: server.ingest({"project": "c", "type": "research", "id": one["id"], "source": "you", **k})
@@ -864,7 +862,7 @@ def check_units():
                 verdict(two["id"], "reproduces", "error", checked="two-b.bin", detail="timeout after 10 min")
                 assert "Did not pass reproduces (could not run) on two-b.bin" in server.brief("c", "a")
                 server.add_leads({"project": "c", "leads": ["a fresh place to look"]})  # an open lead with checks behind it is assumed to pay off
-                assert "start your Next line with [" in server.brief("c", "a").partition("A PLACE TO START")[2]
+                assert "A Next line that starts with [" in server.brief("c", "a").partition("A PLACE TO START")[2]
                 told = server.sent("c")  # what the page shows as sent: exactly what the loop sends, and each check word for word
                 from scripts import loop
                 assert told["round"] == loop.framed(server.brief("c", "a new loop"), str(server.WORK / "c" / "<agent>"), 0, False, loop.coordinating("python3 <sub.py> <the round's address>", 4)) and told["round"].endswith(loop.HANDOFF), told["round"]
@@ -1015,7 +1013,7 @@ def check_units():
                 gates = server.public_config("x")["checks"]  # required first, then the extra checks, wherever each was written
                 assert [(g["name"], g.get("required")) for g in gates] == [("runs", None), ("formal proof", False), ("second opinion", False)], gates
                 text = server.brief("x", "a")
-                assert "A RESULT COUNTS ONLY WHEN IT PASSES THE CHECK: runs." in text and "- formal proof: (an extra check: it runs only on what passed the checks above, and does not decide whether a result counts) python3 " in text
+                assert "A RESULT COUNTS ONLY WHEN IT PASSES THE CHECK: runs." in text and "- formal proof: (an extra check: a result counts without it) python3 " in text
                 assert "Checks: runs -> formal proof (extra, not required) -> second opinion (extra, not required, refuter)" in server.status("x", "http://x")
                 claim = lambda text, artifact: server.ingest({"project": "x", "type": "research", "status": "supported", "text": text, "artifact": artifact, "agent": "a"})["id"]
                 verdict = lambda i, check, v, artifact: record("x", i, check, v, checked=artifact, detail=f"{check}: {v}")
@@ -1039,7 +1037,7 @@ def check_units():
                 digest = server.status("x", "http://x")
                 assert "lemma one (extra checks: formal proof passed, second opinion passed)" in digest and "lemma two (extra checks: formal proof said no, second opinion said no)" in digest
                 assert "Counts: 2 confirmed, 1 of them also passed formal proof, 1 of them also passed second opinion, 0 did not pass" in digest and "lemma one (artifact: one.lean) (extra checks: formal proof passed, second opinion passed)" in server.brief("x", "a")
-                assert "CONFIRMED (passed the required check: build on these" in server.brief("x", "a")  # one required check: the extra checks are not counted
+                assert "CONFIRMED (to take one further" in server.brief("x", "a")
                 # A confirmed claim can be taken further (two faults chained, an input that now goes all the way): a Results line that starts with its
                 # id and names another artifact is a new claim, which says which one it takes further and is checked from the start. The confirmed
                 # claim is untouched meanwhile. A round cannot rule out what the checks confirmed, and the same artifact again changes nothing.
@@ -1049,7 +1047,7 @@ def check_units():
                 chain = next(i for i, n in now.items() if n.get("further") == two)
                 assert len(now) == 5 and (now[two]["text"], now[two]["artifact"], now[two]["state"], now[two]["bucket"]) == ("lemma two", "two.lean", "confirmed", "confirmed"), now[two]
                 assert (now[chain]["text"], now[chain]["artifact"], now[chain]["state"]) == ("with lemma one it now goes through", "chain.lean", "checking") and due() == [(chain, "runs")], now[chain]
-                assert now[one]["state"] == "confirmed" and "to take one further, claim it again starting the Results line with its id" in server.brief("x", "a")
+                assert now[one]["state"] == "confirmed" and "to take one further, start a Results line with its id and name another artifact" in server.brief("x", "a")
                 verdict(chain, "runs", "failed", "chain.lean")  # a weak attempt is a claim that did not pass, and puts nothing at risk
                 assert {i: now["bucket"] for i, now in {n["id"]: n for n in server.research("x")}.items() if i in (two, chain)} == {two: "confirmed", chain: "not_passed"}
                 verdict(chain, "runs", "passed", "chain.lean")  # confirmed, with its extra checks still due: it has not yet gone as far as the one it takes further
@@ -1142,7 +1140,7 @@ def check_units():
                         pass
                 order = lambda: [n["id"] for n in server.queue(server.research("f"))]
                 assert order() == [net, parse, util]  # the highest score, then the oldest
-                assert server.plan("f", "a")[1] == net and "A PLACE TO START (round 1 of 5 on it)" in server.brief("f", "a") and "Next test: send a split header" in server.brief("f", "a")
+                assert server.plan("f", "a")[1] == net and "A PLACE TO START\n" in server.brief("f", "a") and next(n for n in server.research("f") if n["id"] == net)["budget"] == 5 and "Next test: send a split header" in server.brief("f", "a")
                 def note(body, n, frame=None):
                     if frame:  # the loop says which lead a round was given as the round starts ("frame" in the round's data); that is what spends one of its rounds
                         server.ingest({"project": "f", "type": "activity", "agent": "a", "text": f"Round {n} started", "data": {"frame": frame}})
@@ -1154,7 +1152,7 @@ def check_units():
                 leads = {n["text"]: n for n in server.research("f") if n.get("origin") == "handoff"}
                 assert (leads["src/tls.c: renegotiation"]["budget"], leads["src/log.c: format strings"]["budget"]) == (4, 3)
                 assert order() == [net, leads["src/tls.c: renegotiation"]["id"], parse, leads["src/log.c: format strings"]["id"]] and util not in order()
-                assert f"- [{util}] src/util.c: quoting" in server.brief("f", "a").partition("OUT OF ROUNDS (their rounds are spent")[2].partition("THIS ROUND")[0]
+                assert f"- [{util}] src/util.c: quoting" in server.brief("f", "a").partition("OUT OF ROUNDS (still open)")[2].partition("THIS ROUND")[0]
                 # Pursue puts it at the front with its rounds to spend again; a new score is the person's too.
                 server.ingest({"project": "f", "type": "research", "id": util, "priority": True, "source": "you"})
                 assert order()[0] == util and server.research("f")[0]["attempts"] == 0
@@ -1177,7 +1175,7 @@ def check_units():
                 due = server.gates_pending("f")["pending"]
                 assert [(x["id"], x["check"], x["artifact"]) for x in due] == [(net, "runs", "split.bin")], due
                 record("f", net, "runs", "passed", detail="ran it twice")
-                assert next(n for n in server.research("f") if n["id"] == net)["state"] == "confirmed" and "CONFIRMED (passed the required check" in server.brief("f", "a")
+                assert next(n for n in server.research("f") if n["id"] == net)["state"] == "confirmed" and "CONFIRMED (to take one further" in server.brief("f", "a")
                 (Path(home) / "w").mkdir()
                 (Path(home) / "w" / "project.json").write_text(json.dumps({"goal": "g"}))
                 only = server.add_leads({"project": "w", "leads": [{"text": "the one place", "score": 1}]})["added"][0]
@@ -1188,7 +1186,7 @@ def check_units():
                 sure = next(n for n in server.research("w") if n["text"] == "a lead a round calls certain")
                 assert sure["budget"] == 4  # 5 is the person's to give: a round's own lead tops out at 4
                 server.ingest({"project": "w", "type": "research", "id": sure["id"], "status": "superseded", "source": "you"})
-                assert given is None and "Nothing is queued, so this round is yours" in text and f"- [{only}] the one place" in text.partition("OUT OF ROUNDS (their rounds are spent")[2], text
+                assert given is None and "A PLACE TO START" not in text and f"- [{only}] the one place" in text.partition("OUT OF ROUNDS (still open)")[2], text
             finally:
                 server.PROJECTS = kept
         # A claim's artifact can be read on the page, but only from the project's own working folders, whatever path the claim wrote.
@@ -1331,7 +1329,7 @@ def check_units():
                 for i in range(26):
                     server.ingest({"project": "big", "type": "research", "status": "contradicted", "text": f"dead end {i}"})
                 text, digest = server.brief("big", "a"), server.status("big", "http://x")
-                assert "CONFIRMED (passed the required check" in text and "  and 4 more" in text.partition("CONFIRMED")[2].partition("CLAIMED, BUT DID NOT PASS")[0]
+                assert "CONFIRMED (to take one further" in text and "  and 4 more" in text.partition("CONFIRMED")[2].partition("CLAIMED, BUT DID NOT PASS")[0]
                 assert "  and 6 more" in text.partition("RULED OUT")[2] and "  and 4 more" in digest.partition("CONFIRMED")[2].partition("DID NOT PASS")[0]
                 stopped = text.partition("CLAIMED, BUT DID NOT PASS A CHECK")[2].partition("RULED OUT")[0]
                 assert "line 9" in stopped and "line 7" in stopped and "line 6" not in stopped  # six are stopped, so each shows the check's last three lines, not eight
@@ -1549,7 +1547,7 @@ def check_second_look():
             assert (got["bucket"], got["status"], got["doubt"], got["attempts"], got["budget"], got["stalled"]) == ("queued", "open", "the length is bounded at b.c:40", 1, 2, False), got
             assert server.doubter(got) == "a" and [n["id"] for n in server.queue(server.research("look2"))] == [two, three, four], (server.doubter(got), [n["id"] for n in server.queue(server.research("look2"))])  # in its old place: the extra round does not move it up
             text, offered = server.plan("look2", "a")
-            assert offered == two and "(round 2 of 2 on it)" in text and "the length is bounded" not in text and "could not see a way in" not in text and "YOUR CLOSING NOTE" not in text, text
+            assert offered == two and "A PLACE TO START\n" in text and "the length is bounded" not in text and "could not see a way in" not in text and "YOUR CLOSING NOTE" not in text, text
             digest = server.status("look2", "http://h")
             assert "Second look: on." in digest and f"- [{two}] src/b.c: 800 lines (1 of 2 rounds spent; ruled out once by a, a second round decides)" in digest, digest
             # With another loop running, the second look is left for it: another session, and often another model.

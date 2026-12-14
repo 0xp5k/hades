@@ -88,7 +88,6 @@ from the agent's own ideas, so a test fails if the brief grows. It holds, in ord
 - your direction, if you set one;
 - the round's own last handoff, when that was about the same thing;
 - the target, goal and rules;
-- one line on what the round is for (the lead named below is a place to start, or find what is worth finding);
 - the checks, with the commands a round may run itself;
 - what you decided, and assumptions in force;
 - the latest handoff from another loop, when one is running beside it;

@@ -873,7 +873,7 @@ def steering(cfg, events):
     """What the person has said that every round must follow: their standing direction."""
     out, direction = [], cfg.get("direction")
     if isinstance(direction, str) and direction.strip():
-        out += ["THE PERSON'S CURRENT DIRECTION (it outranks your own choice of next step; follow it until they change it)", direction.strip(), ""]
+        out += ["THE PERSON'S CURRENT DIRECTION (it outranks everything below)", direction.strip(), ""]
     return out
 
 
@@ -1513,8 +1513,8 @@ def set_target(data):
         cfg["lock"], cfg["agent_files"] = ["target.json", "src"], "src"  # the copy each loop starts with, in the project's folder
         cfg["artifact"] = ('a JSON file: {"entry": "' + "|".join(entries) + '", "input_hex": "..."} ("input_text", or "input_file": a path beside the artifact\'s own JSON file, may stand in for "input_hex"); '
                            'for the executes check add "exploit_hex" (or "exploit_text", "exploit_file"): an input through the same entry that makes the target, '
-                           f'built as it ships, start the program at {win}' + (" on the target machine" if spec.get("lab") else f' on {spec["remote"]}' if spec.get("remote") else "")
-                           + "; on the sanitizer build the exploit must show the same fault as the input")
+                           f'built as it ships, start {win}' + (" on the target machine" if spec.get("lab") else f' on {spec["remote"]}' if spec.get("remote") else "")
+                           + "; on the sanitizer build it must show the same fault as the input")
         where = ", ".join(x for x in (f"commit {commit}" if commit else "", text("upstream", 300)) if x)
         cfg["target"] = "\n".join([  # facts a round cannot read off the tree: what it is, the only ways in, what counts, how the checks build it
             (text("about", 600) or source.name) + (f" ({where})" if where else "") + ": the source tree your working folder starts as a copy of.",
@@ -1539,14 +1539,9 @@ def set_target(data):
             ("Built on this machine" if spec["image"] == "none" else f'Built in the {spec["image"]} container image') + f' with: `{spec["build"]}`'
             + (f'; and as it ships with: `{spec["release"]}`' if spec.get("release") else ""),
             # Every loop of the first real runs built the target again for itself, three to five minutes each, and three invented a build of their own.
-            *([f'It is built already, both ways: `{sys.executable} {KIT / "vr.py"} build {PROJECTS / project}` names the two container images without building again '
-               "(the tree is at /work in each; run one with `docker run --rm --network none -v <your input>:/in:ro <image> sh -c '<the entry>'`). Try inputs there, not on a build of your own. "
-               "Others share this machine's memory: give a container that runs many inputs a limit (`--memory=1g`)."]
-              if spec["image"] != "none" and not spec.get("remote") else []),
-            # Rounds on a weaker model mutated whole files at a parser whose checksums refused every one; the rounds that found the fault read the decoder first.
-            "Read the code an input passes through before you run many inputs at it, and build the input from what the code checks: "
-            "a format with checksums, lengths or magic numbers refuses a mutated file long before the code worth reaching. "
-            "A fault reasoned from the source and shown with one made input is worth more than a fuzzer's hours."])[:4000]
+            *([f'It is built already, both ways: `{sys.executable} {KIT / "vr.py"} build {PROJECTS / project}` names the two container images '
+               "(the tree is at /work in each; run one with `docker run --rm --network none -v <your input>:/in:ro <image> sh -c '<the entry>'`)."]
+              if spec["image"] != "none" and not spec.get("remote") else [])])[:4000]
         if not str(cfg.get("goal") or "").strip():
             cfg["goal"] = "This target has faults that untrusted input can reach through its entries. Find the inputs, and take each as far as it goes: to code execution where it can be reached."
         if not str(cfg.get("rules") or "").strip():
@@ -1996,7 +1991,7 @@ def check_lines(project, cfg, gates):
     # A round started through sudo, or by anything that does not hand it this server's environment, has no way to know the
     # port: on another port than the usual one every distinct a round ran for itself said it could not reach the server.
     here = f"PROJECT_VIEW_URL=http://127.0.0.1:{PORT} " if PORT != 8765 and not WINDOWS else ""
-    also = lambda g: "" if required(g) else "(an extra check: it runs only on what passed the checks above, and does not decide whether a result counts) "
+    also = lambda g: "" if required(g) else "(an extra check: a result counts without it) "
     return [*[f'- {g["name"]}: ' + also(g) + (here + shown([fill(part, project) for part in g["command"]]) + ("" if any("{artifact}" in part for part in g["command"]) else " <artifact>")
                                              if "command" in g else "a separate round that sees only your claim and tries to refute it. It is told: " + g["refute"]) for g in gates],
             *([f'- To run an artifact against {lab} the way the checks run it against the target: ' + shown([fill(part, project) for part in ("{python}", "{kit}/vr.py", "try", "{project}")]) + " <artifact>"]
@@ -2015,10 +2010,9 @@ def sub_context(project):
     return "\n".join([*([f"THE PERSON'S CURRENT DIRECTION (it outranks your task): {direction}", ""] if direction else []),
                       *[f"{k.upper()}: {cfg[k]}" for k in ("target", "goal", "rules") if isinstance(cfg.get(k), str) and cfg[k].strip()],
                       *(["", f"A RESULT COUNTS ONLY WHEN IT PASSES {'THE CHECKS, in this order' if len(stops) > 1 else 'THE CHECK'}: " + ", ".join(g["name"] for g in stops) + ".",
-                         "- They run after the round, on what the coordinator claims. A check is run on an artifact" + (f": {hint}" if hint else "")
-                         + ". Leave it as a file and give its path in your reply.",
+                         "- They run on what the coordinator claims, each on an artifact" + (f": {hint}" if hint else "") + ".",
                          *check_lines(project, cfg, gates),
-                         "- The checks and what they read are not yours to edit. If one looks wrong, say so in your reply."] if gates else [])])
+                         "- The checks and what they read are not yours to edit."] if gates else [])])
 
 
 def shown(command):
@@ -2069,9 +2063,6 @@ def plan(project, agent, hold=False):
     sweep = [n for n in free if SWEEP.match(n.get("text") or "") and n.get("origin") == "queue" and not n["attempts"]]
     if offered and not offered["priority"] and sweep and offered not in sweep and len(notes) % 2 == 1:
         offered = sweep[0]
-    # The sweep is queued by size, which says nothing about where input is parsed. The rounds can tell, and are asked to, once.
-    files = [n for n in line if SWEEP.match(n.get("text") or "") and n.get("origin") == "queue"]
-    rank = len(files) >= 8 and all(n.get("score") in (None, 1) for n in files) and sum(1 for e in events if e["type"] == "note") < 3
     if offered and hold:
         HELD[(project, offered["id"])] = (agent, time.time())
     # The closing note is the round's memory of its last round. On a different lead it would pull this round off its own.
@@ -2083,28 +2074,20 @@ def plan(project, agent, hold=False):
         hint = str(cfg.get("artifact") or "").strip()[:600]
         rounds = [g for g in gates if "command" not in g]
         rule = [f"A RESULT COUNTS ONLY WHEN IT PASSES {'THE CHECKS, in this order' if len(stops) > 1 else 'THE CHECK'}: " + ", ".join(g["name"] for g in stops) + ".",
-                "- They run after the round, on every Results line. End a line with [check: <artifact>] to name what should be checked"
+                "- They run after the round, on each Results line that ends with [check: <artifact>]"
                 + (f": {hint}" if hint else "") + ". A command check cannot run without one.",
                 *(lines := check_lines(project, cfg, gates))[:len(gates)],
-                "- A check sees the Results line and its artifact, and nothing else from this round."
-                + (" Each line costs " + ("a full checking round." if len(rounds) == 1 else f"up to {len(rounds)} full checking rounds.") if rounds else ""),
+                *(["- Each Results line costs " + ("a full checking round." if len(rounds) == 1 else f"up to {len(rounds)} full checking rounds.")] if rounds else []),
                 *lines[len(gates):],
-                "- The checks and what they read are not yours to edit. If one looks wrong, say so in your Handoff."]
+                "- The checks and what they read are not yours to edit."]
     else:
-        rule = ["Nothing re-checks your results, so every result you report is a claim. Say what you observed and how to see it again."]
+        rule = ["This project has no checks: every result you report is a claim."]
     out = [*steering(cfg, events),
-           *(["YOUR CLOSING NOTE FROM YOUR LAST ROUND (your only memory of it)", notes[-1]["body"][-2000:], ""] if recall else []),
+           *(["YOUR CLOSING NOTE FROM YOUR LAST ROUND", notes[-1]["body"][-2000:], ""] if recall else []),
            *[f"{k.upper()}: {cfg[k]}" for k in ("target", "goal", "rules") if isinstance(cfg.get(k), str) and cfg[k].strip()],
            *([] if str(cfg.get("goal") or "").strip() else
              ["GOAL: none yet. Work from the direction above."] if str(cfg.get("direction") or "").strip() else
              ["GOAL: none yet. Do not invent work: say in your handoff that the project has no goal, and stop."]),
-           "",
-           # What the round is for, and nothing about how: the model does the research.
-           "The person put one lead first, named at the end of this brief: start there. What else you see goes on Leads lines." if offered and offered["priority"] else
-           "This round is yours: go where you think the most is to be found. The end of this brief names a place to start if nothing better calls; what you do not get to goes on Leads lines." if offered else
-           "Nothing is queued, so this round is yours: find what is worth finding, however you see fit. What you do not get to goes on Leads lines.",
-           *(["A Results or Ruled out line that settles a lead or claim listed below starts with its id in brackets, like [k12]."] if live else []),
-           "Nobody is watching. Where only the person could decide, take the cautious option and say so on the Assumed line.",
            "",
            *rule]
     questions = [q for q in merged(events, "question").values() if q["asker"] != "you"]
@@ -2116,8 +2099,7 @@ def plan(project, agent, hold=False):
     if answered:
         out += ["", "THE PERSON DECIDED (treat as fact)", *[f'- {words.get(q["id"], "")[:300]}\n  Answer: {q["answer"][:600]}' for q in answered]]
     if waiting:
-        out += ["", "ASSUMPTIONS IN FORCE (earlier rounds made them in the person's place; keep to them, and do not raise them again, "
-                "unless one contradicts the goal or the rules: then follow those and say so on the Assumed line)",
+        out += ["", "ASSUMPTIONS IN FORCE (earlier rounds made them in the person's place; the goal and the rules outrank them)",
                 *[f'- {words.get(q["id"], "")[:300]}' for q in waiting]]
     if update:
         out += ["", f'THE LATEST HANDOFF FROM ANOTHER LOOP ({update.get("agent")})', prose(update["body"][HANDOFF.search(update["body"]).start():])[:2000]]
@@ -2136,45 +2118,32 @@ def plan(project, agent, hold=False):
 
     confirmed = sorted((n for n in live if n["state"] == "confirmed"), key=lambda n: (-n["beyond"], -n["weight"]))
     if confirmed:
-        out += ["", f"CONFIRMED (passed {'every required check' if len(stops) > 1 else 'the required check'}: build on these; to take one further, claim it again starting the Results line with its id)",
+        out += ["", "CONFIRMED (to take one further, start a Results line with its id and name another artifact)",
                 *[f'- [{n["id"]}] {n.get("text", "")[:300]}' + (f' (artifact: {n["artifact"]})' if n.get("artifact") else "") + extras(n, gates) for n in confirmed[:20]], *more(confirmed, 20)]
     stopped = sorted((n for n in live if n["state"] in ("failed", "error") and n is not offered), key=lambda n: -n["standing"])
     old = [n for n in stopped if n["checks"][n["at"]].get("verdict") == "known"]  # nothing to repair: one line each, so no round finds them a second time
     stopped = [n for n in stopped if n not in old]
     if old:
-        out += ["", "ALREADY KNOWN (a check found each reported elsewhere: do not claim them again, in these or other words)",
+        out += ["", "ALREADY KNOWN (a check found each reported elsewhere)",
                 *[f'- [{n["id"]}] {n.get("text", "")[:200]}' for n in old[:30]], *more(old, 30)]
     if stopped:
-        out += ["", "CLAIMED, BUT DID NOT PASS A CHECK (repair one and claim it again, or rule it out)"]
+        out += ["", "CLAIMED, BUT DID NOT PASS A CHECK (a Results or Ruled out line that starts with its id claims it again or closes it)"]
         for n in stopped[:8]:  # with many that did not pass, each gets the check's last few lines, not all eight
             out += [f'- [{n["id"]}] {n.get("text", "")[:300]}', *halted(n, rows=8 if len(stopped) <= 3 else 3)]
         out += more(stopped, 8)
     claimed = [n for n in live if n.get("status") != "open" and n["state"] in (None, "not_checked", "checking") and n is not offered]
-    out += ["", "CLAIMED, NOT YET THROUGH THE CHECKS (another round's word, nothing more)" if gates else "CLAIMED (another round's word, nothing more)", *map(title, claimed[:12]), *more(claimed, 12)] if claimed else []
+    out += ["", "CLAIMED, NOT YET THROUGH THE CHECKS" if gates else "CLAIMED (nothing checks it)", *map(title, claimed[:12]), *more(claimed, 12)] if claimed else []
     later = [n for n in line if n is not offered and n["state"] != "failed"]
-    out += ["", "ALSO QUEUED (other leads: take one if it is the better place to go; not to be proposed again as leads)", *map(title, later[:20]),
-            *([f"  and {len(later) - 20} more"] if len(later) > 20 else [])] if later else []
-    untouched = [n for n in sweep if n is not offered and n not in later[:20]]
-    if rank:
-        out += ["", f"RANK THE FILES FIRST. The {len(files)} files below are queued in order of size, which says nothing about where untrusted input is parsed. "
-                "Before other work, read what the entries call and what parses the input's formats, then score the files on your Leads lines: a line that starts with "
-                "a queued lead's id re-scores that lead, like `[k6] [score: 4] decodes the container's blocks from the file`. Give 4 to the files that parse bytes "
-                "the input controls (ten at most), 3 to those close behind, and leave the rest unnamed. The queue follows the scores from the next round on.",
-                *[f'- [{n["id"]}] {n.get("text", "")[:120]}' for n in files[:100]]]
-    elif untouched:
-        out += ["", "FILES NOBODY HAS LOOKED AT YET (the best-scored first; a round's own leads do not replace these)", *map(title, untouched[:8]), *more(untouched, 8)]
+    out += ["", "ALSO QUEUED", *map(title, later[:20]), *more(later, 20)] if later else []
     spent = [n for n in live if n["stalled"]]
-    out += ["", "OUT OF ROUNDS (their rounds are spent, and they are still open)", *map(title, spent[:8]), *more(spent, 8)] if spent else []
-    out += ["", "RULED OUT (each is one round's finding that an approach did not work, not proof that it cannot)", *ruled, *more(dead, 20)] if ruled else []
+    out += ["", "OUT OF ROUNDS (still open)", *map(title, spent[:8]), *more(spent, 8)] if spent else []
+    out += ["", "RULED OUT (one round's word each)", *ruled, *more(dead, 20)] if ruled else []
     if offered:
         mark = f'[{offered["id"]}]'
-        out += ["", f'A PLACE TO START (round {offered["attempts"] + 1} of {offered["budget"]} on it' + ("; the person marked it: start here" if offered["priority"] else "") + ")",
+        out += ["", "A PLACE TO START" + (" (the person put it first)" if offered["priority"] else ""),
                 *thread_lines(offered),
-                *([f"It is a claim that did not pass a check. Answer what the check said:", *halted(offered, ""),
-                   "If the check showed it is already known or that it cannot be made to happen, rule it out; do not reword it and claim it again."]
-                  if offered["state"] == "failed" else []),
-                f"If you work it and cannot settle it, say what blocked you and start your Next line with {mark} and the quickest test for it."
-                + ("" if offered["priority"] else " If you go elsewhere, do not name it: it stays queued and this round is not counted against it.")]
+                *(["It is a claim that did not pass a check.", *halted(offered, "")] if offered["state"] == "failed" else []),
+                f"A Next line that starts with {mark} leaves it open, with that line as its next test."]
     return "\n".join(out) + "\n", offered["id"] if offered else None
 
 

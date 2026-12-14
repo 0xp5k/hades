@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Where the rounds are sent: the files ranked once, a queued lead re-scored by its id, every other round offered a file
+"""Where the rounds are sent: the queue listed once and no ranking asked for, a queued lead re-scored by its id, every other round offered a file
 nobody has looked at, an offer that is declined given back once, and one "same mistake elsewhere" lead for a function.
 
   python3 tests/check_allocation.py
@@ -47,9 +47,9 @@ def check(tmp):
     files = [f"src/f{i}.c: {1000 - i * 10:,} lines" for i in range(10)]
     ids = call("/api/leads", {"project": "p", "leads": [{"text": t, "score": 1} for t in files]})["added"]
 
-    # 1. The first brief asks for the files to be ranked, and lists every one with its id.
+    # 1. The first brief does not ask for the files to be ranked, and lists every queued lead with its id, once.
     first = brief()
-    assert "RANK THE FILES FIRST" in first["brief"] and all(f"[{i}]" in first["brief"] for i in ids), first["brief"]
+    assert "RANK THE FILES" not in first["brief"] and all(first["brief"].count(f"- [{i}]") == 1 for i in ids), first["brief"]
     assert first["lead"] == ids[0], first["lead"]  # by size, until somebody says better
 
     # 2. A Leads line that starts with a queued lead's id re-scores that lead: no second lead, and the queue follows.
@@ -61,14 +61,14 @@ def check(tmp):
     # The first file was offered and not worked: that is given back, once.
     assert now[ids[0]]["attempts"] == 0, now[ids[0]]
 
-    # 3. The loop's second round looks somewhere new: the best-scored file nobody has looked at. The ranking is not asked for again.
+    # 3. The loop's second round looks somewhere new: the best-scored file nobody has looked at. No ranking is asked for.
     second = brief()
-    assert second["lead"] == ids[7] and "RANK THE FILES FIRST" not in second["brief"], (second["lead"], second["brief"][-900:])
+    assert second["lead"] == ids[7] and "RANK THE FILES" not in second["brief"], (second["lead"], second["brief"][-900:])
     round_("w-1", ids[7], f"Handoff: looked\nResults: none\nRuled out: [{ids[7]}] nothing there, read every parser\nAssumed: none\nLeads: a lead of my own [score: 4]\nNext: go on", 2)
     # Its third round follows the evidence (the queue's head, a round's own lead); its fourth is offered a file again.
     third = brief()
     assert threads()[third["lead"]]["text"] == "a lead of my own", third["lead"]
-    assert "FILES NOBODY HAS LOOKED AT YET" in third["brief"] or f'[{ids[3]}]' in third["brief"], third["brief"][-1200:]
+    assert "FILES NOBODY HAS LOOKED AT YET" not in third["brief"] and third["brief"].count(f'- [{ids[3]}]') == 1, third["brief"][-1200:]
     round_("w-1", third["lead"], "Handoff: went elsewhere\nResults: none\nRuled out: none\nAssumed: none\nLeads: none\nNext: go on", 3)
     fourth = brief()
     assert fourth["lead"] == ids[3], (fourth["lead"], ids[3])
@@ -87,7 +87,7 @@ def check(tmp):
     # 5. How many model rounds the launch may still start is part of what a loop is told (none here: no launch, no limit).
     assert call("/api/project?project=p")["left"] is None
     httpd.shutdown()
-    return "ranking, re-scoring, a new file every other round, one refund"
+    return "no ranking block, the queue listed once, re-scoring, a new file every other round, one refund"
 
 
 if __name__ == "__main__":
