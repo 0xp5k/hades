@@ -1540,7 +1540,7 @@ def set_target(data):
             + (f'; and as it ships with: `{spec["release"]}`' if spec.get("release") else ""),
             # Every loop of the first real runs built the target again for itself, three to five minutes each, and three invented a build of their own.
             *([f'It is built already, both ways: `{sys.executable} {KIT / "vr.py"} build {PROJECTS / project}` names the two container images '
-               "(the tree is at /work in each; run one with `docker run --rm --network none -v <your input>:/in:ro <image> sh -c '<the entry>'`)."]
+               "(the tree is at /work in each; run one with `docker run --rm --network none -v <your input>:/in:ro <image> sh -c '<the entry>'`). The built target is only in those images, not in your folder."]
               if spec["image"] != "none" and not spec.get("remote") else [])])[:4000]
         if not str(cfg.get("goal") or "").strip():
             cfg["goal"] = "This target has faults that untrusted input can reach through its entries. Find the inputs, and take each as far as it goes: to code execution where it can be reached."

@@ -717,7 +717,7 @@ def run_checks(a, query, command):
 def clock(minutes):
     """The time of day, in UTC, that many minutes from now: a deadline a round can hold against `date -u`. Rounds given
     only a count of minutes could not tell how far in they were."""
-    return time.strftime("%H:%M UTC", time.gmtime(time.time() + minutes * 60))
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(time.time() + minutes * 60))
 
 
 def framed(brief, cwd, timeout_min, keep=False, team=""):
@@ -725,7 +725,7 @@ def framed(brief, cwd, timeout_min, keep=False, team=""):
     work to subagents when it may ("team", from coordinating), and the handoff to end with. None of these is in the
     record, and each changes what a round should do."""
     brief += (f"\nYou are working in {cwd}. It persists between rounds, and the checks run here on the path you name: never overwrite an earlier artifact. "
-              f"{NOTES} in this folder is the rounds' own notes on the target, read by nothing but the next round.\n")
+              f"{NOTES} in this folder, once a round has written it, is the rounds' own notes on the target, read by nothing but the next round.\n")
     brief += ("What you leave running keeps running for the next round.\n" if keep else
               "What you leave running is stopped when your reply ends, containers that mount this folder included.\n")
     if timeout_min:
@@ -757,7 +757,7 @@ def coordinating(command, most, left=None, minutes=0):
             "Each is told the person's direction, the target, the goal and the checks, and nothing else of this brief, and keeps its files in sub/round-N/<its name>/.\n"
             f"  {command} start TASK_FILE ...   starts one for each file and prints its name (s1, s2, ...). "
             + ("One runs at a time here; the rest wait." if most == 1 else f"Up to {most} run at a time; the rest wait.")
-            + " --lead k12 before the file counts that subagent's round against that lead, and goes with one file per start call.\n"
+            + " --lead k12 before the file counts that subagent's round against that lead, and goes with one file per start call. --minutes N before the file stops that subagent after N minutes.\n"
             f"  {command} wait                  returns when one has finished, or after 100 seconds (--seconds N for longer): "
             "it prints each new reply, who is still running, and how long the round has left.\n"
             f"  {command} stop s2               ends one.\n"
@@ -774,7 +774,7 @@ def sub_brief(name, n, task, context, cwd, minutes, lead=""):
             + "YOUR TASK" + (f" (lead [{lead}])" if lead else "") + "\n" + task.strip() + "\n\n"
             f"You are working in {cwd}, the coordinator's folder, which other subagents share, as they do this machine's memory. "
             f"Put every file you make under {folder}/ (create it), whatever folder the task names, and change nothing outside it. "
-            f"{NOTES} there is earlier rounds' notes on the target.\n"
+            f"{NOTES} there, if there is one, is earlier rounds' notes on the target.\n"
             + (f"You are stopped at {minutes:.0f} minutes, at {clock(minutes)} by `date -u`, whatever time the task names, and a stopped subagent replies nothing.\n" if minutes else ""))
 
 
