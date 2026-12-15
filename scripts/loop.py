@@ -720,17 +720,31 @@ def clock(minutes):
     return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(time.time() + minutes * 60))
 
 
-def framed(brief, cwd, timeout_min, keep=False, team=""):
-    """The brief as the round is sent it: what the server wrote, then where the round works, when it ends, how to hand
-    work to subagents when it may ("team", from coordinating), and the handoff to end with. None of these is in the
-    record, and each changes what a round should do."""
+def budget(n, most=0, hours_left=None, room=None, continuous=False):
+    """What a round is told of what is left to spend after it: where it stands in the loop's rounds, when the loop itself
+    ends, and how many more model rounds the launch may start ("room", None for no limit). A round cannot find any of
+    this out, and it decides whether to go deep or to leave the next round a place to start."""
+    said = (f"This is round {n} of a loop that goes on until it is stopped." if continuous or not most else
+            f"This is round {n} of {most}." if n < most else f"This is the loop's last round, {n} of {most}.")
+    if hours_left is not None:
+        said += f" The loop starts no round after {clock(hours_left * 60)}."
+    if room is not None:
+        said += (f" After this round the launch may start {room} more model round{'' if room == 1 else 's'}." if room > 0 else
+                 " This round uses the last model round the launch may start.")
+    return said + "\n"
+
+
+def framed(brief, cwd, timeout_min, keep=False, team="", left=""):
+    """The brief as the round is sent it: what the server wrote, then where the round works, when it ends, what is left
+    to spend ("left", from budget), how to hand work to subagents when it may ("team", from coordinating), and the
+    handoff to end with. None of these is in the record, and each changes what a round should do."""
     brief += (f"\nYou are working in {cwd}. It persists between rounds, and the checks run here on the path you name: never overwrite an earlier artifact. "
               f"{NOTES} in this folder, once a round has written it, is the rounds' own notes on the target, read by nothing but the next round.\n")
     brief += ("What you leave running keeps running for the next round.\n" if keep else
               "What you leave running is stopped when your reply ends, containers that mount this folder included.\n")
     if timeout_min:
         brief += (f"The round is stopped at {timeout_min:g} minutes, at {clock(timeout_min)} by `date -u`, and a stopped round leaves no handoff.\n")
-    return brief + (("\n" + team) if team else "") + "\n\n" + HANDOFF
+    return brief + left + (("\n" + team) if team else "") + "\n\n" + HANDOFF
 
 
 # ---------- one coordinator, and the subagents it starts ----------
@@ -751,7 +765,7 @@ def coordinating(command, most, left=None, minutes=0):
     """What a coordinator is told about its subagents. "command" is how it reaches the loop, as it would type it. "left" is
     how many model rounds the launch may still start (None: no limit). "minutes", the round's own time limit, is no longer said here: framed says it."""
     budget = ("" if left is None else
-              f"The launch may start {left} more model round{'' if left == 1 else 's'}, and each subagent is one: a start past that is refused.\n" if left > 0 else
+              "Each subagent is one of the model rounds the launch has left: a start past that is refused.\n" if left > 0 else
               "The launch has no model rounds left: no subagent can start this round.\n")
     return ("YOU ARE THE COORDINATOR. You may hand tasks to subagents: fresh agents in this folder, with no memory, each on one task file you write. "
             "Each is told the person's direction, the target, the goal and the checks, and nothing else of this brief, and keeps its files in sub/round-N/<its name>/.\n"
@@ -1037,10 +1051,15 @@ def end_containers(folder):
             pass
 
 
+MARK = re.compile(r"^[ \t]*(?:[-*#]+[ \t]*)?(?:\*\*|__)?[ \t]*handoff[ \t]*(?:\*\*|__)?[ \t]*:", re.I | re.M)  # where a round's handoff starts
+BACKOFF = 3600  # seconds: the longest wait between rounds that keep failing
+QUICK = 60  # seconds: a round that ends sooner than this with exit 0 and no handoff is counted as one that failed
+
+
 def closing(output):
     """What is saved of a round: from its last Handoff marker on, so a long handoff keeps its head; else the end of what it printed."""
     text = COLOUR.sub("", output).strip()
-    marks = [m.start() for m in re.finditer(r"^[ \t]*(?:[-*#]+[ \t]*)?(?:\*\*|__)?[ \t]*handoff[ \t]*(?:\*\*|__)?[ \t]*:", text, re.I | re.M)]
+    marks = [m.start() for m in MARK.finditer(text)]
     return text[marks[-1]:][:30000] if marks else text[-6000:]
 
 
@@ -1064,6 +1083,7 @@ def run_loop():
     p.add_argument("--max-iterations", type=int, default=0, help="stop after this many (default: no limit)")
     p.add_argument("--max-hours", type=float, default=0, help="stop after this long (default: no limit)")
     p.add_argument("--timeout-min", type=float, default=0, help="end one round after this many minutes (default 0: no limit)")
+    p.add_argument("--continuous", action="store_true", help="go on until stopped or out of spend: a round that found nothing and left no leads does not end the loop")
     p.add_argument("--pause", type=float, default=5, help="seconds between rounds (default 5)")
     p.add_argument("--subagents", type=int, default=0, help="make each round a coordinator that may hand work to subagents, this many at a time (default 0: a round works alone)")
     p.add_argument("--keep-background", action="store_true", help="leave processes the agent started running between rounds; they still end when a round hits its time limit or the loop stops")
@@ -1090,7 +1110,7 @@ def run_loop():
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda *_: sys.exit(143))
     print("[loop] This run: " + ", ".join(filter(None, [
-        f"up to {a.max_iterations} rounds" if a.max_iterations else "rounds until stopped",
+        "continuous: rounds until stopped, whatever the last one found" if a.continuous else f"up to {a.max_iterations} rounds" if a.max_iterations else "rounds until stopped",
         f"for at most {a.max_hours:g} hours" if a.max_hours else "",
         f"{a.timeout_min:g} min limit per round" if a.timeout_min else "no time limit per round",
         "keeps background processes between rounds" if a.keep_background else "stops background processes when a round ends",
@@ -1115,7 +1135,7 @@ def run_loop():
                 continue
             if state.get("over"):  # the launch this loop belongs to has used its spend limit
                 return finish(f"Loop stopped: {state['over']}")
-            if n and state.get("done"):  # after a round of its own: another would start from the same nothing
+            if n and state.get("done") and not a.continuous:  # after a round of its own: another would start from the same nothing
                 return finish(f"Loop stopped: {state['done']}")
             brief, lead, context = call("/api/brief?" + query + "&as=json"), None, ""
             try:  # the server also says which lead it gave the round, so the round's note can be counted against it
@@ -1132,6 +1152,9 @@ def run_loop():
         # Where it is working, and for how long: neither is in the record, and both change what a round should do.
         # The next round knows only the handoff and this folder, so both are where anything worth keeping has to go.
         subs, client, team = None, None, {}
+        room = left(query)  # asked before this round is counted, and this round is one of them
+        after = None if room is None else max(0, room - 1)
+        spare = budget(n, a.max_iterations, a.max_hours - (time.time() - started) / 3600 if a.max_hours else None, after, a.continuous)
         if a.subagents > 0:
             # The round runs sub.py from a copy beside its brief: a recipe may run the harness as an account that cannot read this install.
             with tempfile.NamedTemporaryFile("wb", suffix=".py", prefix="hades-sub-", delete=False) as c:
@@ -1142,14 +1165,13 @@ def run_loop():
             subs = Subs(a, n, command, live, None, a.subagents, limit(a.timeout_min * 60), context, query, lead)
             reach = [sys.executable if os.name == "nt" else "python3", client, subs.url]
             late = sorted(str(p.with_name(LATE)) for p in Path("sub").glob(f"round-{n - 1}/*/{UNTOLD}")) if n > 1 else []
-            room = left(query)  # asked before this round is counted, and this round is one of them
             brief = framed(brief, os.getcwd(), a.timeout_min, a.keep_background,
                            coordinating(subprocess.list2cmdline(reach) if os.name == "nt" else shlex.join(reach), a.subagents,
-                                        None if room is None else max(0, room - 1), a.timeout_min)
+                                        after, a.timeout_min)
                            + ("Subagents of your last round replied after it had ended, and nothing of what they said is recorded: "
-                              + ", ".join(late) + "\n" if late else ""))
+                              + ", ".join(late) + "\n" if late else ""), spare)
         else:
-            brief = framed(brief, os.getcwd(), a.timeout_min, a.keep_background)
+            brief = framed(brief, os.getcwd(), a.timeout_min, a.keep_background, left=spare)
         ROUNDS.append(n)
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", prefix="brief-", delete=False) as f:
             f.write(brief)
@@ -1192,14 +1214,17 @@ def run_loop():
                 pass
         run_checks(a, query, command)  # also after a round that printed nothing: what is still due is due all the same
 
-        if code == 0:
+        # A harness can also fail with exit 0: a usage limit or a lost login printed as its whole reply. Within a minute and
+        # with no handoff, that is a round that did not happen.
+        empty = code == 0 and stats["seconds"] < QUICK and not MARK.search(COLOUR.sub("", output))
+        if code == 0 and not empty:
             say(a, f"Round {n} finished (exit 0)", stats=stats)
             failures = 0
             time.sleep(a.pause)
-        else:  # back off, so a harness that fails instantly does not spin
+        else:  # back off, so a harness that fails instantly does not spin: a loop left running for days waits out a usage limit this way
             failures += 1
-            wait = min(300, a.pause * 2 ** failures)
-            say(a, f"Round {n} ended badly ({code}); waiting {wait:g} s before the next", stats=stats)
+            wait = min(BACKOFF, a.pause * 2 ** failures)
+            say(a, f"Round {n} ended badly ({'no handoff, and over in ' + format(stats['seconds'], 'g') + ' s' if empty else code}); waiting {wait:g} s before the next", stats=stats)
             time.sleep(wait)
 
 

@@ -933,13 +933,14 @@ def model_flag(command):
     return None
 
 
-LOOP_DEFAULTS = {"rounds": 4, "timeout_min": 0, "keep_background": False, "workers": 1, "subagents": 4, "spend": 0, "second_look": False}  # research: no time limit
+LOOP_DEFAULTS = {"rounds": 4, "timeout_min": 0, "keep_background": False, "workers": 1, "subagents": 4, "spend": 0, "second_look": False, "continuous": False}  # research: no time limit
 LOOP_RULES = {  # what each loop setting may be, and how to say so when it is not
     "recipe": (lambda v: isinstance(v, str) and bool(NAME.match(v)), "a recipe name from launchers.json"),
     "model": (lambda v: isinstance(v, str) and bool(MODEL.match(v)), "1 to 80 letters, digits or . : - [ ] / @"),
     "rounds": (lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 500, "a whole number from 0 (until stopped) to 500"),
     "timeout_min": (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1440, "minutes from 0 (no limit) to 1440"),
     "keep_background": (lambda v: isinstance(v, bool), "true or false"),
+    "continuous": (lambda v: isinstance(v, bool), "true or false: whether the loop goes on round after round until it is stopped or the spend limit is reached, whatever \"rounds\" says and however little the last round found"),
     "second_look": (lambda v: isinstance(v, bool), "true or false: whether a lead a round rules out gets one more round, by a round not shown the first one's reasons, before it is closed"),
     "workers": (lambda v: isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 4, "a whole number from 1 to 4: how many rounds run side by side, each on its own lead and in its own folder"),
     "subagents": (lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 8, "a whole number from 0 to 8: how many subagents a round, as coordinator, may have running at a time; 0 for rounds that work alone"),
@@ -1130,7 +1131,7 @@ def launch(data):
     settings["subagents"] = team(settings, any("subagents" in x for x in (asked, saved, clean_loop(recipe, strict=False))))
     model = asked.get("model") or saved.get("model")
     base = with_model(recipe["command"], model) if model else recipe["command"]
-    settings["model"], rounds = recipe_model(base), settings["rounds"]
+    settings["model"], rounds = recipe_model(base), 0 if settings["continuous"] else settings["rounds"]
     program = resolve_program(base)  # "claude" may be claude.cmd on Windows; the loop gets the path that will start
     count = 1 if add else settings["workers"]
     with LOCK:
@@ -1170,6 +1171,7 @@ def launch(data):
             command = [sys.executable, str(ROOT / "scripts" / "loop.py"), project, "--agent", agent, "--harness", str(recipe.get("label") or name),
                        "--max-iterations", str(rounds), "--timeout-min", f'{settings["timeout_min"]:g}',
                        *(["--keep-background"] if settings["keep_background"] else []),
+                       *(["--continuous"] if settings["continuous"] else []),
                        # one target outside containers is one flag: its subagents take turns, so that no two try an exploit on it at once
                        *(["--subagents", str(1 if one_machine(project) else settings["subagents"])] if settings["subagents"] else []), "--"] + program
             session = uuid.uuid4().hex
@@ -1993,7 +1995,8 @@ def check_lines(project, cfg, gates):
     here = f"PROJECT_VIEW_URL=http://127.0.0.1:{PORT} " if PORT != 8765 and not WINDOWS else ""
     also = lambda g: "" if required(g) else "(an extra check: a result counts without it) "
     return [*[f'- {g["name"]}: ' + also(g) + (here + shown([fill(part, project) for part in g["command"]]) + ("" if any("{artifact}" in part for part in g["command"]) else " <artifact>")
-                                             if "command" in g else "a separate round that sees only your claim and tries to refute it. It is told: " + g["refute"]) for g in gates],
+                                             if "command" in g else "a separate round that sees only your claim and tries to refute it."
+                                             + (" It is told: " + g["refute"] if required(g) else "")) for g in gates],
             *([f'- To run an artifact against {lab} the way the checks run it against the target: ' + shown([fill(part, project) for part in ("{python}", "{kit}/vr.py", "try", "{project}")]) + " <artifact>"]
               if lab and any("vr.py" in part for g in gates for part in g.get("command", [])) else [])]
 
@@ -2369,7 +2372,7 @@ def status(project, base):
            "Goal: " + (str(cfg.get("goal") or "").strip() or "none set"),
            *(["Direction: " + cfg["direction"].strip()[:400]] if isinstance(cfg.get("direction"), str) and cfg["direction"].strip() else []),
            "Loop: " + ("paused by the person; " if cfg.get("paused") else "")
-           + ("running as " + ", ".join(f'{r["agent"]} ({r["recipe"]}' + (f', {r["model"]}' if r.get("model") else "") + ")" for r in runs if r["alive"]) + f', up to {alive["settings"].get("rounds") or "unlimited"} rounds each' if alive else
+           + ("running as " + ", ".join(f'{r["agent"]} ({r["recipe"]}' + (f', {r["model"]}' if r.get("model") else "") + ")" for r in runs if r["alive"]) + (", continuously until stopped" if alive["settings"].get("continuous") else f', up to {alive["settings"].get("rounds") or "unlimited"} rounds each') if alive else
               # A loop that outlived a restart of this server is not among those it started, but it is still at work.
               "running as " + ", ".join(sorted(working(project))) + " (started before this server was restarted, so its settings are not shown; /api/stop ends it)" if working(project) else
               "not running" + (f' ({stopped["text"].replace(" 1 rounds", " 1 round")}, {ago(stopped.get("ts"))})' if stopped else "")),

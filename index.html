@@ -529,6 +529,7 @@
         <div class="ls-pair"><input class="field glass ls-num" id="ls-spend" type="number" min="1" max="10000" inputmode="numeric" placeholder="none" aria-describedby="ls-spend-help"><span class="sub">rounds</span></div>
         <p class="ls-help" id="ls-spend-help">Model rounds one launch may use: rounds, subagents and checks. Leave empty for no limit.</p></div>
     </div>
+    <label class="ls-check ls-switch" title="The loop goes on round after round until you stop it or the spend limit is reached, whatever Rounds says and however little the last round found. A round that fails to start is tried again, after a wait that grows to an hour."><input type="checkbox" id="ls-continuous"> Run continuously, until stopped</label>
     <label class="ls-check ls-switch"><input type="checkbox" id="ls-keep"> Keep background processes running between rounds</label>
     <label class="ls-check ls-switch" title="One round saying nothing is there is weak evidence: the same question has come back both ways. With this on, the lead stays queued for one more round, which is not shown the first one's reasons, and is closed only if that round rules it out too. It costs a round more on every lead that is ruled out. It holds from the next handoff, with no new launch."><input type="checkbox" id="ls-second"> Give a lead a second round before one round's "ruled out" closes it</label>
     <p class="ls-help" id="ls-launcher-error" hidden></p>
@@ -1066,7 +1067,7 @@ function stopButtons() {
     `<button class="btn small ${armed ? "danger" : "ghost"}" data-loop-stop data-fk="loop-stop">${armed ? "Yes, stop" : "Stop"}</button>` +
     (armed ? '<button class="btn small ghost" data-loop-stop-cancel data-fk="loop-stop-cancel">Keep running</button>' : "");
 }
-const LOOP_DEFAULTS = { rounds: 4, timeout_min: 0, keep_background: false, workers: 1, subagents: 4, spend: 0, second_look: false };
+const LOOP_DEFAULTS = { rounds: 4, timeout_min: 0, keep_background: false, workers: 1, subagents: 4, spend: 0, second_look: false, continuous: false };
 // What a plain "Start loop" will run: the saved settings, then the recipe's own values, then the defaults.
 function plannedRun(p) {
   const loop = p.config.loop && typeof p.config.loop === "object" ? p.config.loop : {}, ids = Object.keys(p.launchers || {});
@@ -1089,6 +1090,7 @@ function settingsRecipeChanged() {
   // Settings the person has not saved follow the chosen recipe's own values, including its "off" (0) ones.
   if (!("keep_background" in loop)) $("#ls-keep").checked = !!own.keep_background;
   if (!("second_look" in loop)) $("#ls-second").checked = !!own.second_look;
+  if (!("continuous" in loop)) $("#ls-continuous").checked = !!own.continuous;
   if (!("timeout_min" in loop)) $("#ls-timeout-off").checked = !own.timeout_min;
   if (!("rounds" in loop)) $("#ls-rounds-forever").checked = own.rounds === 0;
   if (!("workers" in loop)) $("#ls-workers").value = String(own.workers ?? 1);
@@ -1117,6 +1119,7 @@ function openSettings(p) {
   $("#ls-spend").value = loop.spend || "";
   $("#ls-keep").checked = !!r.keep_background;
   $("#ls-second").checked = !!r.second_look;
+  $("#ls-continuous").checked = !!r.continuous;
   $("#ls-running").hidden = !running(p).length;
   $("#ls-launcher-error").textContent = p.launcherError || ""; $("#ls-launcher-error").hidden = !p.launcherError;
   $("#ls-error").hidden = true;
@@ -1138,7 +1141,7 @@ $("#ls-form").addEventListener("submit", async e => {
   const fail = (text, el) => { err.textContent = text; err.hidden = false; el?.focus(); };
   const num = (el, lo, hi) => { const v = el.value.trim(); if (!v) return undefined; const n = Number(v); return Number.isInteger(n) && n >= lo && n <= hi ? n : NaN; };
   const rounds = $("#ls-rounds-forever").checked ? 0 : num($("#ls-rounds"), 1, 500), timeout = $("#ls-timeout-off").checked ? 0 : num($("#ls-timeout"), 1, 1440);
-  const spend = num($("#ls-spend"), 0, 10000) ?? 0, model = $("#ls-model").value.trim(), workers = Number($("#ls-workers").value), subagents = workers > 1 ? 0 : Number($("#ls-subagents").value), keep = $("#ls-keep").checked, second = $("#ls-second").checked;
+  const spend = num($("#ls-spend"), 0, 10000) ?? 0, model = $("#ls-model").value.trim(), workers = Number($("#ls-workers").value), subagents = workers > 1 ? 0 : Number($("#ls-subagents").value), keep = $("#ls-keep").checked, second = $("#ls-second").checked, continuous = $("#ls-continuous").checked;
   if (Number.isNaN(rounds)) return fail("Rounds must be a whole number from 1 to 500, or Until stopped.", $("#ls-rounds"));
   if (timeout === undefined && !own.timeout_min) return fail("Enter a time limit in minutes, or choose No limit.", $("#ls-timeout"));
   if (Number.isNaN(timeout)) return fail("The time limit must be a whole number of minutes from 1 to 1440, or No limit.", $("#ls-timeout"));
@@ -1154,6 +1157,7 @@ $("#ls-form").addEventListener("submit", async e => {
   if (spend !== (own.spend ?? 0)) loop.spend = spend;
   if (keep !== (own.keep_background ?? false)) loop.keep_background = keep;
   if (second !== (own.second_look ?? false)) loop.second_look = second;
+  if (continuous !== (own.continuous ?? false)) loop.continuous = continuous;
   err.hidden = true; $("#ls-save").disabled = true;
   try {
     const r = await fetch("/api/project", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project: p.id, loop }) });

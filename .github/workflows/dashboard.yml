@@ -21,5 +21,7 @@ jobs:
         if: ${{ !cancelled() }}
       - run: python tests/check_allocation.py  # where the rounds are sent: ranking, a new file every other round
         if: ${{ !cancelled() }}
+      - run: python tests/check_brief.py  # the brief's own words stay few and give no advice; a continuous loop keeps going
+        if: ${{ !cancelled() }}
       - run: python tests/check_kit.py  # without HADES_KIT_IMAGE it starts no container
         if: ${{ !cancelled() }}

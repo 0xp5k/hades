@@ -281,6 +281,7 @@ Loop settings live in `project.json` under `loop` and are set from Settings or `
 | `workers` | 1 to 4 loops side by side, each working alone | 1 |
 | `spend` | the most model rounds one launch may use: research rounds, subagents and checking together; 0 for no limit | 0 |
 | `second_look` | a lead one round rules out stays queued for one more round, which is not shown the first one's reasons, and is closed only if that round rules it out too. One more round on every lead that is ruled out; holds from the next handoff | false |
+| `continuous` | the loop goes on until it is stopped, paused or out of `spend`, whatever `rounds` says and however little the last round found; a round that cannot start is tried again after a wait that doubles up to an hour | false |
 | `keep_background` | leave what the agent started running between rounds: its processes, and containers that mount its folder. Off, both are stopped when a round ends; on, when the loop ends | false |
 
 **One coordinator, with subagents.** A launch starts one loop, and each of its rounds is a coordinator. It is sent

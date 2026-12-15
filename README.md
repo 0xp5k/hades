@@ -41,6 +41,8 @@ cd hades
 - **Write-ups.** Ask your assistant how something works and it saves the explanation as a Markdown file you can read on the page and share.
 - **Extra checks.** A further check that is not required: it runs only on what is already confirmed and shows which claims also pass it. `executes` is one.
 - **One coordinator, with subagents.** Each round is a coordinator: it sees the whole record, hands work to subagents (fresh agents, each on one task it wrote, four at a time unless you say otherwise), reads what they reply, and alone writes what is recorded. One cap covers every model round a launch may use, subagents included. The older way, up to four loops side by side that each work alone, is one setting away (`"subagents": 0`), so the two can be compared on the same target.
+- **A loop that keeps going.** Set it to run continuously and it works round after round until you stop it or its spend limit is reached. Each round starts from the record and the notes the last one left, and a round that cannot start is tried again later.
+- **A brief of facts.** A round is told what it cannot find out for itself: the target and the ways in, what a result has to pass, what is left to spend, when it ends, where it works. The goal, the rules and the direction are yours. How to work is the model's, so the same brief serves any model; a test keeps advice out of it.
 - **Any agent.** Claude Code, Codex and OhMyPi have each run rounds; a recipe is one command in `launchers.json`.
 
 It runs the same way on Windows, macOS and Linux. Your project records stay on your machine; the agents work in `~/.hades/work` (or the folder `HADES_WORK` names), outside the checkout.
