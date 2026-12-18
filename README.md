@@ -1,6 +1,6 @@
 <h1><picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/hades-orbit-lockup-white.svg"><img src="docs/brand/hades-orbit-lockup-black.svg" height="56" alt="Hades"></picture></h1>
 
-Hades looks for vulnerabilities in programs with no source, or in a source tree. A planner decides where to look, workers do the looking, and a finding counts only after a program has replayed its input against the target.
+Hades looks for vulnerabilities in programs with no source: a binary, a firmware image's programs, a Windows service on a VM. A source tree works too. A planner decides where to look, workers do the looking, and a finding counts only after a program has replayed its input against the target.
 
 It is Python 3 with the standard library only. The agents are whatever command-line agent you already use: Claude Code, Codex, or any command that reads a brief on standard input.
 
@@ -12,7 +12,7 @@ Open Claude Code, Oh My Pi or whatever agent you use in this folder and say:
 
 > Set up Hades for me.
 
-It starts the page at http://127.0.0.1:8765 and makes your first task with you. You need Python 3 and Docker, on Linux, macOS or Windows. On Windows the engine's tests pass; the checks in Docker have not been run there yet.
+It starts the page at http://127.0.0.1:8765 and makes your first task with you. You need Python 3, on Linux, macOS or Windows, and somewhere for the target to run: Docker, or a VM that Hades reaches over ssh. On Windows the engine's tests pass; the checks have not been run from there yet.
 
 To start the page yourself: `python3 -m engine serve`.
 
@@ -29,7 +29,7 @@ flowchart LR
     P -->|intents| Q["Queue"]
     Q -->|"one intent + brief"| W["Worker runs"]
     W -->|facts| R
-    W -->|findings| C{"Checks<br/>in Docker"}
+    W -->|findings| C{"Checks<br/>in a container or on a VM"}
     C -->|"confirmed or rejected"| R
 ```
 
@@ -41,7 +41,7 @@ omp -p --no-session --auto-approve --model openrouter/z-ai/glm-5.3 @runs/w3.brie
 
 The agent writes back through one command, `hx` (`hx fact`, `hx finding`, `hx done`). Twice a second the engine closes finished runs, gives queued intents to free workers, and wakes the planner when something changed.
 
-The checks are the referee: `reproduces` replays a finding's input three times with no network, `distinct` rejects a repeat, and `executes` shows code execution by having the target start a planted program.
+The checks are the referee: `reproduces` replays a finding's input three times with no network, `distinct` rejects a repeat, and `executes` shows code execution by having the target start a planted program. They run where the target runs: in a container with no network, or on a VM that is reset before every run.
 
 Models oversell. With the `refute` setting on, each confirmed finding also gets a refuter: a fresh run, on another model if you name one, whose only job is to argue against what the worker wrote. Its word is shown beside the checks and changes no verdict.
 
