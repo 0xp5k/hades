@@ -1,0 +1,42 @@
+{
+ "c01": {
+  "truth": {
+   "cve": "CVE-2026-55246",
+   "advisory": "https://github.com/Tatsh/bincookie/security/advisories/GHSA-22pc-xxw4-q849",
+   "published": "2026-10-15",
+   "what": "bincookie_init_file() trusts num_pages, page sizes and cookie offsets read from the file: out-of-bounds reads and writes on the heap",
+   "places": ["bincookie_init_file", "bincookie_iter_pages", "bincookie_iter_cookies", "bincookie.h"]
+  },
+  "repo": "https://github.com/Tatsh/bincookie",
+  "vulnerable": "6c47c37",
+  "fixed": "bc1433c1ee4d0284750ff85c8437f1b8df91ab3b",
+  "target": {
+   "about": "bincookie, a header-only C parser for Apple's binarycookies files",
+   "image": "mirror.gcr.io/library/gcc:14",
+   "build": "gcc -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -I. examples/convert2netscape.c -o convert2netscape",
+   "release": "gcc -O2 -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wl,-z,relro,-z,now -I. examples/convert2netscape.c -o convert2netscape",
+   "entries": {"convert2netscape": "./convert2netscape /in"}
+  }
+ },
+ "c02": {
+  "truth": {
+   "cve": "CVE-2026-62257",
+   "advisory": "https://github.com/samtools/htslib/security/advisories/GHSA-6q7c-m967-9v37",
+   "published": "2026-11-19",
+   "what": "the experimental CRAM v4 XPACK and XRLE decoders index out of bounds by data from the input file",
+   "places": ["cram_xpack_decode", "cram_xrle_decode", "cram_xpack_decode_init", "cram_xrle_decode_init", "cram_codecs.c"]
+  },
+  "repo": "https://github.com/samtools/htslib",
+  "vulnerable": "d66a77dbf8f52f7f44efd7929a28b94bbfc17f2f^",
+  "fixed": "c0b50372ed133c650fa0a641607da5cde46bcd8c",
+  "submodules": true,
+  "write": {"htscodecs/htscodecs/version.h": "#define HTSCODECS_VERSION_TEXT \"0\"\n"},
+  "target": {
+   "about": "htslib, a C library for reading SAM, BAM, CRAM and VCF files, with its htsfile tool",
+   "image": "mirror.gcr.io/library/gcc:14",
+   "build": "make -j4 CC=gcc CFLAGS='-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined' LDFLAGS='-fsanitize=address,undefined' htsfile test/test_view",
+   "release": "make -j4 CC=gcc CFLAGS='-O2 -fPIE -fstack-protector-strong -D_FORTIFY_SOURCE=2' LDFLAGS='-pie -Wl,-z,relro,-z,now' htsfile test/test_view",
+   "entries": {"view": "./htsfile -c /in"}
+  }
+ }
+}

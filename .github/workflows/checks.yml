@@ -1,0 +1,27 @@
+name: Checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  checks:
+    strategy:
+      fail-fast: false  # one platform failing must not hide the other's result
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # the engine's own tests are written for Linux and macOS; on Windows only the kit's are run
+      - run: python tests/check_engine_graph.py
+        if: ${{ runner.os != 'Windows' }}
+      - run: python tests/check_engine_target.py
+        if: ${{ !cancelled() && runner.os != 'Windows' }}  # report every file in one run
+      - run: python tests/check_engine_api.py
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+      - run: python tests/check_engine_run.py
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+      - run: python tests/check_kit.py  # starts no container
+        if: ${{ !cancelled() }}

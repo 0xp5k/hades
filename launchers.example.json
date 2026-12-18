@@ -1,0 +1,5 @@
+{
+  "claude": {"command": ["claude", "-p", "--model", "{model}", "--add-dir", "{shared}", "--allowedTools", "Bash", "Read", "Write", "Edit", "Glob", "Grep"]},
+  "codex": {"command": ["codex", "exec", "--skip-git-repo-check", "-s", "workspace-write", "--add-dir", "{shared}", "-c", "approval_policy=\"never\"", "-m", "{model}", "-"]},
+  "omp": {"command": ["omp", "-p", "--no-session", "--auto-approve", "--model", "{model}", "@{brief_file}"]}
+}

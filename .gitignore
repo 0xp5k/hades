@@ -1,0 +1,12 @@
+# task data is local to each machine
+tasks/
+# generated
+__pycache__/
+*.pyc
+# editor and tool settings
+.claude/
+.DS_Store
+# launch recipes are specific to each machine
+launchers.json
+# local notes, not for publication
+notes/
