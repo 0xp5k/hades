@@ -1,4 +1,4 @@
-"""The engine of one task: planner wake-ups, worker runs, time limits, budgets, the workers' schedule, pause and
+"""The engine of one task: the loop (with a planner, or workers alone), planner wake-ups, worker runs, time limits, budgets, the workers' schedule, pause and
 continuous mode.
 
 One thread per task runs the loop. Each run of an agent is a child process in its own process group, given its
@@ -30,7 +30,17 @@ QUICK = 60.0                 # a run over in less than this, having written noth
 GRACE = 5.0                  # seconds between SIGTERM and SIGKILL
 TAIL = 600                   # characters of a run's output kept as an intent's result
 HX_PY = Path(__file__).resolve().with_name("hx.py")
-DEFAULTS = {"workers": 3, "planner_min": 15, "worker_min": 30, "spend": 0, "hours": 0, "continuous": False, "refute": False}
+DEFAULTS = {"loop": "planner", "workers": 3, "planner_min": 15, "worker_min": 30, "spend": 0, "hours": 0, "continuous": False, "refute": False}
+
+
+OPEN = "Open: this task has no planner, and the run that takes this intent picks what to look at."
+UNBOUNDED = "a loop of workers alone has nobody to say it is done: set spend or hours, or turn continuous on"
+
+
+def unbounded(settings):
+    """Would a loop of workers alone start runs for ever, without the person having asked for that?"""
+    return (settings.get("loop") == "workers" and not settings.get("continuous")
+            and not float(settings.get("spend") or 0) > 0 and not float(settings.get("hours") or 0) > 0)
 
 
 def utc(ts):
@@ -146,6 +156,8 @@ class Engine(threading.Thread):
                if spend > 0 else "This task has no limit on runs (%d started)." % used]
         end = self.hours_end()
         out.append("Its hours end at %s." % utc(end) if end else "It has no limit in hours.")
+        if s.get("loop") == "workers":
+            return " ".join(out + ["It has no planner: it runs until %s." % ("the person stops it" if unbounded(dict(s, continuous=False)) else "its runs or hours are spent")])
         out.append("It is continuous: neither a proven goal nor a planner run that dispatches nothing ends it."
                    if s.get("continuous") else "It is not continuous.")
         return " ".join(out)
@@ -267,7 +279,9 @@ class Engine(threading.Thread):
             if now < self._wait["worker"][1]:
                 break
             if not g.nodes("intent", "queued"):
-                break
+                if s.get("loop") != "workers" or unbounded(s):
+                    break
+                g.add_intent(OPEN, "engine", repeat=True)
             rid = "w%d" % (self._numbers["w"] + 1)
             intent = g.claim_intent(rid)
             if not intent:
@@ -275,6 +289,10 @@ class Engine(threading.Thread):
             self._numbers["w"] += 1
             self.launch(task, "worker", rid, "w%d" % k, intent)
             workers += 1
+        if s.get("loop") == "workers":  # no planner is woken; a limit taken away under way ends the task once it is idle
+            if unbounded(s) and not self.runs and not g.nodes("intent", "queued") and not self.to_refute():
+                self.end(UNBOUNDED)
+            return
         if any(r.role == "planner" for r in self.runs.values()) or now < self._wait["planner"][1]:
             return
         if spend and self.spent() >= spend:
@@ -397,7 +415,7 @@ class Engine(threading.Thread):
                 g.refute_try(run.finding, -1)  # a run that did not happen costs the finding no try
             elif not (g.node(run.finding) or {}).get("refute"):
                 g.log("%s ended without hx refute: finding [%d] has no refuter's word from it" % (run.id, run.finding), run=run.id)
-        elif not failed:
+        elif not failed and self._settings.get("loop") != "workers":  # (a planner left over from a changed loop ends nothing)
             dispatched = len(g.nodes("intent")) - run.intents
             if dispatched:
                 self._idle = [0.0, 0.0]

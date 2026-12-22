@@ -13,7 +13,7 @@ flowchart LR
 
 ## One turn
 
-The coordinator reads settings and accounts for work that has finished. It checks the task's limits and pause state, then decides whether to wait, continue or finish. The planner describes units of work. Workers report what happened. Hades records check results separately from the workers' descriptions. The next turn reads the updated record.
+The coordinator reads settings and accounts for work that has finished. It checks the task's limits and pause state, then decides whether to wait, continue or finish. The planner describes units of work; when the task's `loop` is `workers`, there is none, and the coordinator queues an open unit for each free worker, which picks what to look at. Workers report what happened. Hades records check results separately from the workers' descriptions. The next turn reads the updated record.
 
 The [coordinator](../engine/run.py) waits half a second between turns. The [browser](../engine/page.html) normally refreshes every two seconds while visible. These are independent clocks.
 
