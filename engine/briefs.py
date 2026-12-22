@@ -84,9 +84,10 @@ def _intent_line(i):
     return line
 
 
-def _state(graph, left):
-    """Everything but goal, rules and hints."""
-    out = [_block("TODO (the planner's own list, written by its last run)", [graph.get_meta("todo")] if graph.get_meta("todo") else [], "(empty)")]
+def _state(graph, left, planner=True):
+    """Everything but goal, rules and hints. With no planner, its list is shown only when an earlier one left it."""
+    todo = graph.get_meta("todo")
+    out = [_block("TODO (the planner's own list, written by its last run)", [todo] if todo else [], "(empty)")] if planner or todo else []
     cov = graph.coverage()
     out.append("COVERAGE (in-scope assets touched / total; an asset is touched once a finished intent, a fact or a finding names it: that says where work went, not that the code is sound)\n" +
                ", ".join("%s %d/%d" % (name, cov[k][0], cov[k][1])
@@ -168,7 +169,7 @@ def _copy(task):
 
 def overview(task, graph, left):
     """The task as it stands, as `hx overview` prints it."""
-    return _head(task, graph) + "\n\n" + _tools(task) + "\n\n" + _state(graph, left) + "\n"
+    return _head(task, graph) + "\n\n" + _tools(task) + "\n\n" + _state(graph, left, _planned(task)) + "\n"
 
 
 def _typed(task, check):
@@ -182,9 +183,14 @@ def _typed(task, check):
     return (subprocess.list2cmdline(args) if os.name == "nt" else " ".join(shlex.quote(a) for a in args)) + " ARTIFACT"
 
 
+def _planned(task):
+    """Does a planner pick this task's work (the `loop` setting)?"""
+    return (task.get("settings") or {}).get("loop") != "workers"
+
+
 def _proves(task):
     """Does one confirmed finding answer this task's goal, so that the planner may close it (the `prove` setting)?"""
-    return bool((task.get("settings") or {}).get("prove"))
+    return bool((task.get("settings") or {}).get("prove")) and _planned(task)
 
 
 def _proof(task, typed):
@@ -250,6 +256,10 @@ def worker(task, target_text, graph, intent, left, deadline, hx, folder, shared=
     role = ("You are a worker of this task. You have one intent, below. You write what you saw with hx fact, claim a "
             "finding with hx finding (it runs the checks and returns their verdicts in the same call), and end with "
             "hx done.")
+    opened = intent.get("by") == "engine"  # no planner wrote this intent: the run is shown what a planner would be
+    if opened:
+        role += (" No planner picked the work: up to %s workers run at a time, and each picks its own from the record. Later "
+                 "runs are shown the facts, the findings and the hx done summary this run leaves." % (task.get("settings") or {}).get("workers", 3))
     n = graph.node(intent["id"]) or intent
     lines = ["[%d] priority %s: %s" % (n["id"], n.get("priority", 3), n["text"])]
     facts = [p for p in n.get("parents", []) if p["kind"] == "fact"]
@@ -267,8 +277,10 @@ def worker(task, target_text, graph, intent, left, deadline, hx, folder, shared=
                                                          "hx node %d" % n["id"])))
     if int(n.get("tries", 1)) > 1:
         lines.append("This is try %s of this intent; hx traces and hx node show the earlier one." % n.get("tries"))
-    return "\n\n".join([role, "INTENT\n" + "\n".join(lines), _head(task, graph, hints=False),
-                        "TARGET\n" + str(target_text).strip(), _tools(task)] + ([_shared(shared, task)] if shared else []) + [_proof(task, True), _when(left, deadline),
+    return "\n\n".join([role, "INTENT\n" + "\n".join(lines), _head(task, graph, hints=opened),
+                        "TARGET\n" + str(target_text).strip(), _tools(task)] + ([_shared(shared, task)] if shared else []) + [_proof(task, True)]
+                       + (["STATE (a snapshot; hx overview prints it as it is now, after the goal, rules and hints)\n\n" + _state(graph, left, _planned(task)),
+                           _deadline(deadline)] if opened else [_when(left, deadline)]) + [
                         _commands(hx, WORKER),
                         "WHERE\nYou work in %s, a copy of %s kept between the runs of this slot (a slot's folder is not named after the run: run w4 may work in w2). "
                         "Every run's output, other workers' too, is searchable with %s traces TEXT." % (folder, _copy(task), hx)]) + "\n"

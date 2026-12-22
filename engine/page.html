@@ -1462,7 +1462,7 @@ function swap(el, html) { if (el && el._html !== html) { el.innerHTML = html; el
 function cssv(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
 
 /* ---------- the record of one task, from /api/graph ---------- */
-const DEFAULTS = { workers: 3, planner_min: 15, worker_min: 30, spend: 0, hours: 0, continuous: false, prove: false, refute: false, refute_recipe: '', model: '', refute_model: '' };
+const DEFAULTS = { loop: 'planner', workers: 3, planner_min: 15, worker_min: 30, spend: 0, hours: 0, continuous: false, prove: false, refute: false, refute_recipe: '', model: '', refute_model: '' };
 const GOAL = 'This target has faults that untrusted input can reach through its entries. Find the inputs, and take each as far as it goes: to code execution where it can be reached.';
 const LOOKED = "Looked on Hades's PATH and in the Ghidra, IDA and Binary Ninja install folders.";
 
@@ -1865,7 +1865,7 @@ const Palette = {
       if (st === 'running') { a.push(['Pause', '', () => act('pause')], ['Stop', '', () => act('stop')]); }
       else if (st === 'paused') { a.push(['Resume', '', () => act('resume')], ['Stop', '', () => act('stop')]); }
       else a.push(['Start', '', () => act('start')]);
-      a.push(['Hint to the planner', '', () => { go(`#/${enc(T.id)}/plan`); setTimeout(() => { const h = document.getElementById('hintText'); if (h) h.focus(); }, 30); }],
+      a.push(['Add a hint', '', () => { go(`#/${enc(T.id)}/plan`); setTimeout(() => { const h = document.getElementById('hintText'); if (h) h.focus(); }, 30); }],
         ['Settings, goal and rules', '', () => go(viewBase(enc(T.id)) + '/settings')]);
       VIEWS.forEach(([k, l], i) => a.push([l, String(i + 1), () => go(`#/${enc(T.id)}${k === 'findings' ? '' : '/' + k}`)]));
       if (S.sel != null && T.fById.get(S.sel)) a.push(['Copy the reproduce command of #' + S.sel, 'C', () => Keys.copy()]);
@@ -2725,12 +2725,12 @@ Views.plan = {
     if (!['all', 'intent', 'finding', 'fact'].includes(S.plan.show)) S.plan.show = 'all';
     if (S.plan.of !== T.id) { S.plan.of = T.id; S.plan.closed = new Set(); S.plan.open = new Set(); }
     ts.innerHTML = `<div class="wrap pl"><div id="planTop"></div>
-      <div id="hintSlot"><form class="hint" id="hintf"><input class="field" id="hintText" placeholder="Add a hint" aria-label="Hint for the planner" autocomplete="off"><button class="btn">Send</button><span class="msg" id="hintmsg" role="status"></span></form></div><div class="section-h plbar"><div class="seg" role="group" aria-label="Show" id="pseg"></div><div class="tools"><input class="field" id="pf" type="search" placeholder="Filter plan" aria-label="Filter the plan" value="${U.esc(S.plan.filter)}" autocomplete="off"></div></div>
+      <div id="hintSlot"><form class="hint" id="hintf"><input class="field" id="hintText" placeholder="Add a hint" aria-label="Hint for the task's next runs" autocomplete="off"><button class="btn">Send</button><span class="msg" id="hintmsg" role="status"></span></form></div><div class="section-h plbar"><div class="seg" role="group" aria-label="Show" id="pseg"></div><div class="tools"><input class="field" id="pf" type="search" placeholder="Filter plan" aria-label="Filter the plan" value="${U.esc(S.plan.filter)}" autocomplete="off"></div></div>
       <details class="plan-legend"><summary>Symbols</summary><div id="plgd"></div></details>
       <div id="vl" role="tree" aria-label="The plan: each intent with the facts and findings its run wrote"></div></div>`;
     this.top(T, true);
     S.vl = new VList(document.getElementById('vl'), { count: 0, rowH: rowPx, scroller: () => ts, render: i => this.row(i),
-      empty: () => S.plan.filter.trim() || S.plan.show !== 'all' ? 'Nothing matches.' : S.T && S.T.state.k === 'new' ? 'No intents yet. The planner queues them once the task starts.' : 'No intents yet.',
+      empty: () => S.plan.filter.trim() || S.plan.show !== 'all' ? 'Nothing matches.' : S.T && S.T.state.k === 'new' ? S.T.settings.loop === 'workers' ? 'No intents yet. Each worker picks its own work once the task starts.' : 'No intents yet. The planner queues them once the task starts.' : 'No intents yet.',
       onClick: (i, e) => { if (e.target.closest('[data-tw]')) { e.preventDefault(); this.fold(i); } } });
     document.getElementById('pseg').onclick = e => { const b = e.target.closest('[data-seg]'); if (!b) return; S.plan.show = b.dataset.seg; this.rebuild(S.T); };
     bindFilter('pf', 80, value => { S.plan.filter = value; this.rebuild(S.T); });
@@ -2744,7 +2744,7 @@ Views.plan = {
     const g = T.goal, tid = enc(T.id), about = T.task.about || '';
     const goalText = g ? g.text : T.task.goal || '';
     const proof = T.goals.filter(x => x.status === 'proven');
-    const hints = T.hints, pruns = T.runs.filter(r => r.role === 'planner');
+    const hints = T.hints, pruns = T.runs.filter(r => r.role === 'planner' || (T.byId.get(r.intent) || {}).by === 'engine');  // the runs whose brief holds the hints
     const html = `<div class="plhd">
       <section class="plgoal" aria-label="Goal"><div class="plh"><span class="lbl11">Goal</span>${g ? `<span class="f11 fg3">${U.esc(nodeStatus(g) || 'open')}</span>` : ''}<a class="plh-a" href="${viewBase(tid)}/settings">Edit</a></div>
         <p class="plgoaltx clamp" id="goalText">${goalText ? U.esc(goalText) : '<span class="fg2">No goal set.</span>'}</p>${goalText ? morebtn('goalText', 'More', 'Less') : ''}
@@ -3480,6 +3480,7 @@ function settingsBody(T) {
         <label for="sf-rr">Refuter agent<select id="sf-rr" name="refute_recipe"></select></label>
         <label for="sf-rm">Refuter model <small>Blank is the Model above.</small><span class="withbtn"><input id="sf-rm" name="refute_model" class="mono" placeholder="same" autocomplete="off" spellcheck="false"><button class="btn" type="button" data-try="refute_model" title="Run the agent once on a one-line brief. Spends a little usage.">Test</button></span></label>
         <span class="msg trymsg" id="trymsg" role="status"></span>
+        <label for="sf-loop">Loop <small>With workers only, each picks its own work. It needs a run or time limit, and Prove does nothing.</small><select id="sf-loop" name="loop"><option value="planner">Planner and workers</option><option value="workers">Workers only</option></select></label>
         <label for="sf-workers">Workers<input id="sf-workers" name="workers" type="number" min="1" max="8"></label>
         <label for="sf-pm">Planner minutes<input id="sf-pm" name="planner_min" type="number" min="0"></label>
         <label for="sf-wm">Worker minutes<input id="sf-wm" name="worker_min" type="number" min="0"></label>
@@ -3552,7 +3553,7 @@ document.addEventListener('click', async e => {
 function fillSettings(T) {
   const s = T.settings, f = document.getElementById('setf'); if (!f) return;
   for (const k of ['workers', 'planner_min', 'worker_min', 'spend', 'hours']) f[k].value = s[k] == null ? '' : s[k];
-  f.continuous.checked = !!s.continuous; f.prove.checked = !!s.prove; f.refute.checked = !!s.refute;
+  f.loop.value = s.loop || 'planner'; f.continuous.checked = !!s.continuous; f.prove.checked = !!s.prove; f.refute.checked = !!s.refute;
   // the agents are the names in launchers.json; one a task names that is not there is kept and marked
   const agents = (names, now, first) => (first || []).concat(names.includes(now) || !now ? [] : [[now, now + ' (not in launchers.json)']], names.map(n => [n, AGENTNAME[n] || n])).map(([v, l]) => `<option value="${U.esc(v)}"${v === now ? ' selected' : ''}>${U.esc(l)}</option>`).join('');
   f.model.value = s.model || ''; f.refute_model.value = s.refute_model || '';
@@ -3575,14 +3576,14 @@ function fillSettings(T) {
 }
 async function saveSettings(f) {
   const m = document.getElementById('setmsg');
-  const s = { recipe: f.recipe.value.trim(), continuous: f.continuous.checked, prove: f.prove.checked, refute: f.refute.checked, refute_recipe: f.refute_recipe.value.trim(), model: f.model.value.trim(), refute_model: f.refute_model.value.trim() };
+  const s = { recipe: f.recipe.value.trim(), loop: f.loop.value, continuous: f.continuous.checked, prove: f.prove.checked, refute: f.refute.checked, refute_recipe: f.refute_recipe.value.trim(), model: f.model.value.trim(), refute_model: f.refute_model.value.trim() };
   for (const k of ['workers', 'planner_min', 'worker_min', 'spend', 'hours']) if (f[k].value !== '') s[k] = Number(f[k].value);
   try { s.schedule = schedRead(); } catch (err) { m.className = 'msg bad'; m.textContent = err.message; return; }
   const body = { task: S.taskId, settings: s, tools: lines(f.tools.value) };
   if (f._orig && f.goal.value.trim() && f.goal.value !== f._orig.goal) body.goal = f.goal.value.trim();
   if (f._orig && f.rules.value !== f._orig.rules) body.rules = f.rules.value;
   m.className = 'msg'; m.textContent = 'Saving…';
-  try { await postJ('/api/task', body); m.className = s.continuous && !s.spend && !s.hours ? 'msg bad' : 'msg ok'; m.textContent = s.continuous && !s.spend && !s.hours ? 'Saved without a limit. Set Max runs or Max hours to bound usage.' : 'Saved'; f._orig = { goal: f.goal.value, rules: f.rules.value }; S.gText = ''; tick(true); }
+  try { await postJ('/api/task', body); const open = !s.spend && !s.hours && (s.continuous ? 'Saved without a limit. Set Max runs or Max hours to bound usage.' : s.loop === 'workers' && 'Saved. To start with workers only, set Max runs or Max hours.'); m.className = open ? 'msg bad' : 'msg ok'; m.textContent = open || 'Saved'; f._orig = { goal: f.goal.value, rules: f.rules.value }; S.gText = ''; tick(true); }
   catch (err) { m.className = 'msg bad'; m.textContent = err.message; }
 }
 

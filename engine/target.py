@@ -22,7 +22,8 @@ CODE = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".inc", ".m", ".mm", "
 ASIDE = {"test", "tests", "testing", "doc", "docs", "example", "examples", "fuzz", "fuzzing", "bench", "benchmark", "benchmarks", "third_party", "thirdparty",
          "vendor", "node_modules", "build", "cmake", "contrib", "tools", "scripts"}
 TEXT = ("image", "build", "release", "remote", "system", "reset", "as", "lab", "lab_reset", "program", "written", "secret")  # target.json's string keys
-SETTINGS = {"recipe": "claude", "workers": 3, "planner_min": 15, "worker_min": 30, "spend": 0, "hours": 0, "continuous": False, "prove": False, "refute": False, "refute_recipe": "",
+LOOPS = ("planner", "workers")  # who picks the work: a planner run queues intents, or each worker run picks its own
+SETTINGS = {"recipe": "claude", "loop": "planner", "workers": 3, "planner_min": 15, "worker_min": 30, "spend": 0, "hours": 0, "continuous": False, "prove": False, "refute": False, "refute_recipe": "",
             "model": "", "refute_model": ""}
 APPS = ["/Applications", "/opt"]  # where installed apps are looked for by name
 DISASSEMBLY = ("decompiler", "disassembler")
@@ -224,6 +225,8 @@ def new_task(tasks_dir, data):
         kit().target(home)  # the kit's own validation of target.json; a ValueError says what is wrong
         rules = text("rules", 20000) or default_rules(spec)
         settings = dict(SETTINGS, **{k: v for k, v in (data.get("settings") or {}).items() if k in SETTINGS})
+        if settings["loop"] not in LOOPS:
+            raise ValueError("settings: loop is one of " + ", ".join(LOOPS))
         nosource = crashes and not text("build")  # a tree of programs: each program is a place to look
         info = {"goal": text("goal", 20000) or GOAL, "rules": rules, "about": text("about", 600) or source.name,
                 "upstream": text("upstream", 300), "commit": commit if re.fullmatch(r"[0-9a-f]{7,40}", commit) else "",

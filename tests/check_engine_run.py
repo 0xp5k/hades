@@ -70,7 +70,7 @@ AGENT = textwrap.dedent(r'''
     if "bug" in intent:
         open("artifact.json", "w").write('{"entry": "tool", "input_text": "BUG"}')
         hx("finding", "a fault in a.c", "--artifact", "artifact.json")
-    if "sleep" in intent:
+    if "sleep" in intent or sc.get("sleep"):
         time.sleep(0.8)
     with open(os.path.join(task, "spans.log"), "a") as f:
         f.write("end %f\n" % time.time())
@@ -269,6 +269,33 @@ def check(tmp, url, agent):
     # With refute off, no refuter runs.
     assert not runs(Graph(proven / "graph.db"), "refuter")
 
+    # 3c. The loop of workers alone: the run limit goes to workers, no planner is started, and each run takes an open intent
+    # whose brief holds what a planner is shown. An intent already queued is taken first, with the brief it always had.
+    d, g = make("alone", {"workers": 2, "loop": "workers", "spend": 6, "prove": True}, {"sleep": True})
+    left = g.add_intent("left by a planner", "p1", assets=["a.c"])
+    e = engine(d, url, agent)
+    assert ended(e) == "ended: the spend limit of 6 runs is spent", e.state
+    assert len(runs(g, "worker")) == len(runs(g)) == 6 and overlap(d) == 2, (runs(g), overlap(d))
+    opened = [i for i in g.nodes("intent") if i["by"] == "engine"]
+    assert len(opened) == 5 and {i["text"] for i in opened} == {run.OPEN} and all(i["status"] == "done" for i in g.nodes("intent")), g.nodes("intent")
+    assert g.assets(kind="file")[0]["work"] == 6, g.assets()  # an open intent counts as work on what its facts name
+    alone, old = (d / "runs" / "w6.brief").read_text(), (d / "runs" / "w1.brief").read_text()
+    for fact in ("You are a worker of this task.", "up to 2 workers run at a time", run.OPEN, "The person's hint: look at a.c first.", "STATE (a snapshot", "COVERAGE",
+                 "UNTOUCHED IN SCOPE", "the stand-in read", "It has no planner: it runs until its runs or hours are spent.", "DEADLINE", ' finding "TEXT" --artifact PATH'):
+        assert fact in alone, (fact, alone)
+    assert not BANNED.search(alone) and "TODO" not in alone and "hx prove" not in alone, alone
+    assert g.node(left)["text"] in old and "STATE (a snapshot" not in old and "No planner picked" not in old, old
+    # With no limit it would never end, so nothing starts unless the task is continuous.
+    d, g = make("endless", {"workers": 1, "loop": "workers"}, {})
+    e = engine(d, url, agent)
+    assert ended(e) == "ended: " + run.UNBOUNDED and not runs(g), (e.state, runs(g))
+    d, g = make("asked", {"workers": 1, "loop": "workers", "continuous": True}, {})
+    e = engine(d, url, agent)
+    time.sleep(1.5)
+    assert e.state == "running" and len(runs(g, "worker")) >= 2 and not runs(g, "planner"), (e.state, runs(g))
+    e.stop()
+    ended(e)
+
     # 4. A planner that dispatches nothing does not end a continuous task: its idle wake-ups wait, doubling.
     d, g = make("forever", {"continuous": True}, {})
     e = engine(d, url, agent)
@@ -354,5 +381,5 @@ if __name__ == "__main__":
         httpd.shutdown()
         if os.environ.get("SHOW_BRIEFS"):
             print(plan + "\n=====\n" + work)
-        print("Engine run: workers capped, done and failed by the engine, idle ends and continuous, proof, spend, "
+        print("Engine run: workers capped, done and failed by the engine, idle ends and continuous, workers alone, proof, spend, "
               "time limit with children, pause, recovery, briefs of facts passed in %.0fs." % (time.time() - started))

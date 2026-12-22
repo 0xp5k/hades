@@ -28,7 +28,7 @@ START = threading.Lock()
 GRAPHS, TOKENS, CHECKING = {}, {}, {}  # task -> Graph; token -> task; task -> the lock one finding's checks hold
 LOCK = threading.Lock()
 REPRODUCES = re.compile(r"^REPRODUCES: (.+?) \| ", re.M)
-SETTING = {"recipe": str, "workers": int, "planner_min": (int, float), "worker_min": (int, float), "spend": int,
+SETTING = {"recipe": str, "loop": str, "workers": int, "planner_min": (int, float), "worker_min": (int, float), "spend": int,
            "hours": (int, float), "continuous": bool, "prove": bool, "refute": bool, "refute_recipe": str,
            "model": str, "refute_model": str}
 
@@ -514,8 +514,9 @@ def person(self, path, q, body):
             except ValueError as e:
                 raise Refused(400, "settings: %s" % e)
         for k, v in (body.get("settings") or {}).items():
-            must(k in SETTING and isinstance(v, SETTING[k]) and (SETTING[k] is bool or not isinstance(v, bool)) and (k in ("recipe", "continuous", "prove", "refute", "refute_recipe", "model", "refute_model") or v >= 0),
+            must(k in SETTING and isinstance(v, SETTING[k]) and (SETTING[k] is bool or not isinstance(v, bool)) and (k in ("recipe", "loop", "continuous", "prove", "refute", "refute_recipe", "model", "refute_model") or v >= 0),
                  400, "settings: %s is not a known setting, or not of its kind" % k)
+            must(k != "loop" or v in target.LOOPS, 400, "settings: loop is one of " + ", ".join(target.LOOPS))
             info.setdefault("settings", {})[k] = v
         if "tools" in body:  # the tools the agents have that Hades cannot see: free text, never read as found
             try:
@@ -534,6 +535,7 @@ def person(self, path, q, body):
             s = task_json(task).get("settings") or {}
             command = command_of(s.get("recipe") or "claude", s.get("model") or "")
             from . import run  # loaded here, so the server runs without it
+            must(not run.unbounded(s), 409, run.UNBOUNDED)
             info = task_json(task)  # what is installed where Hades runs, looked for again at each start
             info["tools"] = dict(info.get("tools") or {}, found=target.detect_tools(), checked=time.time())
             write_task(task, info)

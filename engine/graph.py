@@ -166,10 +166,11 @@ class Graph:
             self._bump()
             return self._insert("hint", text, "open", by)
 
-    def add_intent(self, text, by, assets=(), parents=(), priority=3):
+    def add_intent(self, text, by, assets=(), parents=(), priority=3, repeat=False):
+        """Queue an intent. The same words at the same assets as one queued or running are refused, unless repeat."""
         with self._lock, self._db:
             key, aimed = normalize(text), sorted(set(self._resolve(a) for a in assets))
-            for row in self._q("SELECT id, text FROM nodes WHERE kind = 'intent' AND status IN ('queued', 'running')").fetchall():
+            for row in [] if repeat else self._q("SELECT id, text FROM nodes WHERE kind = 'intent' AND status IN ('queued', 'running')").fetchall():
                 theirs = [r["asset"] for r in self._q("SELECT asset FROM anchors WHERE node = ? ORDER BY asset", row["id"])]
                 if normalize(row["text"]) == key and theirs == aimed:  # the same words at the same assets
                     raise ValueError("duplicate of [%d]" % row["id"])
@@ -212,6 +213,8 @@ class Graph:
                 status = "queued"
             self._q("UPDATE nodes SET status = ? WHERE id = ?", status, row["id"])
             self._set_data(row["id"], result=str(result))
+            if row["by"] == "engine":  # an open intent named no asset: it was work on what its run's facts and findings name
+                self._q("INSERT OR IGNORE INTO anchors SELECT e.src, a.asset FROM edges e JOIN anchors a ON a.node = e.dst WHERE e.src = ?", row["id"])
             self._bump()
             return True
 

@@ -253,6 +253,14 @@ def check(tmp):
     assert code == 200 and saved["settings"]["refute"] is True and saved["settings"]["refute_recipe"] == "other", saved
     assert call("/api/task", {"task": "demo", "settings": {"refute": "yes"}})[0] == 400
     assert call("/api/task", {"task": "demo", "settings": {"refute": False, "refute_recipe": ""}})[0] == 200
+    # The loop: with a planner unless the task says otherwise; workers alone are not started without a limit.
+    assert call("/api/graph?task=demo")[1]["task"]["settings"]["loop"] == "planner"
+    assert call("/api/task", {"task": "demo", "settings": {"loop": "none"}})[0] == 400 and call("/api/task", {"task": "demo", "settings": {"loop": 1}})[0] == 400
+    code, saved = call("/api/task", {"task": "demo", "settings": {"loop": "workers", "recipe": "plain"}})
+    assert code == 200 and saved["settings"]["loop"] == "workers", saved
+    code, err = call("/api/start", {"task": "demo"})
+    assert code == 409 and "set spend or hours" in err["error"], (code, err)
+    assert call("/api/task", {"task": "demo", "settings": {"loop": "planner", "recipe": "nope"}})[0] == 200
     no("tok-w", "refuter only", "refute", "--verdict", "wrong", "a worker is not the refuter")
     rule = {"days": ["sun", "sat"], "from": "00:00", "to": "00:00", "workers": 0}
     code, saved = call("/api/task", {"task": "demo", "settings": {"schedule": [rule]}})

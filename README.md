@@ -41,6 +41,8 @@ omp -p --no-session --auto-approve --model openrouter/z-ai/glm-5.3 @runs/w3.brie
 
 The agent writes back through one command, `hx` (`hx fact`, `hx finding`, `hx done`). Twice a second the engine closes finished runs, gives queued intents to free workers, and wakes the planner when something changed.
 
+The planner can be left out. With the `loop` setting at `workers`, each worker reads the record and picks its own work, and the runs a planner would have used go to workers. Which loop finds more for the same tokens has not been measured yet; the setting is there to measure it.
+
 The checks are the referee: `reproduces` replays a finding's input three times with no network, `distinct` rejects a repeat, and `executes` shows code execution by having the target start a planted program. They run where the target runs: in a container with no network, or on a VM that is reset before every run.
 
 Models oversell. With the `refute` setting on, each confirmed finding also gets a refuter: a fresh run, on another model if you name one, whose only job is to argue against what the worker wrote. Its word is shown beside the checks and changes no verdict.
